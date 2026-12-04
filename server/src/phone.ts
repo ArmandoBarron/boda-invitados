@@ -11,8 +11,3 @@ export function toWhatsApp(raw: string): string | null {
   if (d.startsWith('52') && d.length !== 12) return null;
   return d.length >= 11 && d.length <= 15 ? d : null;
 }
-
-export const waLink = (phone: string, text: string): string | null => {
-  const number = toWhatsApp(phone);
-  return number ? `https://wa.me/${number}?text=${encodeURIComponent(text)}` : null;
-};

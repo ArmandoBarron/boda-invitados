@@ -1,25 +1,26 @@
 import writeXlsxFile from 'write-excel-file/node';
-import { listInvitations, listTables } from './data.js';
+import { headcount, listInvitations, listTables } from './data.js';
 import type { Db } from './db.js';
 
 const STATUS = { pendiente: 'Pendiente', confirmado: 'Confirmado', no_asiste: 'No asiste' };
 
 /** Mismas columnas que entiende el importador. */
-export function exportXlsx(db: Db): Promise<Buffer> {
-  const tables = new Map(listTables(db).map((t) => [t.id, t.name]));
-  const header = ['Nombre', 'Familia', 'Teléfono', 'Grupo', 'Estado', 'Alimentación', 'Mesa', 'Notas'];
-  const rows = listInvitations(db).flatMap((inv) =>
-    inv.guests.map((g) => [
-      g.name,
+export function exportXlsx(db: Db, eventId: number): Promise<Buffer> {
+  const tables = new Map(listTables(db, eventId).map((t) => [t.id, t.name]));
+  const header = ['Nombre', 'Teléfono', 'Pases', 'Grupo', 'Confirmación', 'Asisten', 'Mesa', 'Notas'];
+  const rows = listInvitations(db, eventId).map((inv) => {
+    const whole = inv.seats.length === 1 && inv.seats[0]!.count >= headcount(inv);
+    return [
       inv.name,
       inv.phone,
+      String(inv.passes),
       inv.group,
-      STATUS[g.status],
-      g.diet,
-      g.tableId === null ? '' : (tables.get(g.tableId) ?? ''),
+      STATUS[inv.status],
+      inv.status === 'confirmado' ? String(inv.attending) : '',
+      inv.seats.map((s) => (whole ? tables.get(s.tableId) : `${tables.get(s.tableId)} (${s.count})`)).join(', '),
       inv.notes,
-    ]),
-  );
+    ];
+  });
   const data = [
     header.map((value) => ({ value, type: String, fontWeight: 'bold' as const })),
     // Siempre como texto: Excel no debe interpretar nada como formula ni redondear telefonos.

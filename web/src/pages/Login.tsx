@@ -3,7 +3,7 @@ import { api } from '../api';
 import { Particles } from '../Particles';
 import { Field } from '../ui';
 
-export function Login({ onDone }: { onDone: () => Promise<void> }) {
+export function Login({ onDone }: { onDone: () => unknown }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -26,7 +26,7 @@ export function Login({ onDone }: { onDone: () => Promise<void> }) {
     <main className="grid min-h-dvh place-items-center p-6">
       <Particles />
       <div className="w-full max-w-sm animate-aparecer text-center">
-        <h1 className="titulo">Nuestra boda</h1>
+        <h1 className="titulo">Mis eventos</h1>
         <p className="mt-3 mb-8 text-suave">Invitados, confirmaciones y mesas.</p>
         <form onSubmit={submit} className="tarjeta space-y-4 bg-white/90 text-left backdrop-blur">
           <Field label="Correo">

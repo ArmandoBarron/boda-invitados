@@ -14,8 +14,6 @@ services:
       APP_TZ: ${APP_TZ:-America/Monterrey}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      ADMIN2_EMAIL: ${ADMIN2_EMAIL:-}
-      ADMIN2_PASSWORD: ${ADMIN2_PASSWORD:-}
     volumes:
       - ${DATA_PATH:-boda-data}:/data
     ports:

@@ -1,14 +1,9 @@
 export type Status = 'pendiente' | 'confirmado' | 'no_asiste';
 export type MessageType = 'invitacion' | 'recordatorio' | 'mesa';
 
-export interface Guest {
-  id: number;
-  name: string;
-  companion: boolean;
-  status: Status;
-  diet: string;
-  tableId: number | null;
-  releasedFrom: string | null;
+export interface Seat {
+  tableId: number;
+  count: number;
 }
 
 export interface Invitation {
@@ -18,12 +13,16 @@ export interface Invitation {
   token: string;
   group: string;
   notes: string;
+  passes: number;
+  status: Status;
+  attending: number;
+  released: string | null;
   inviteSentAt: number | null;
   reminderSentAt: number | null;
   tableSentAt: number | null;
   openedAt: number | null;
   respondedAt: number | null;
-  guests: Guest[];
+  seats: Seat[];
 }
 
 export interface Table {
@@ -33,7 +32,7 @@ export interface Table {
 }
 
 export interface Settings {
-  couple: string;
+  hosts: string;
   date: string;
   time: string;
   place: string;
@@ -41,12 +40,24 @@ export interface Settings {
   deadline: string;
   tableCapacity: number;
   tablesPublished: boolean;
+  rsvpHeading: string;
+  rsvpMessage: string;
   inviteTemplate: string;
   reminderTemplate: string;
   tableTemplate: string;
 }
 
+export interface EventSummary {
+  id: number;
+  name: string;
+  role: 'dueno' | 'editor';
+  invitations: number;
+  confirmed: number;
+}
+
 export interface State {
+  event: { id: number; name: string; role: 'dueno' | 'editor' };
+  user: { id: number; email: string; name: string };
   settings: Settings;
   invitations: Invitation[];
   tables: Table[];
@@ -58,8 +69,8 @@ export interface Message {
   invitationId: number;
   name: string;
   phone: string;
+  number: string | null;
   text: string;
-  url: string | null;
   sentAt: number | null;
 }
 
@@ -67,22 +78,26 @@ export interface Planned {
   name: string;
   phone: string;
   group: string;
-  guests: { name: string; status: Status }[];
+  passes: number;
+  status: Status;
+  attending: number;
+  tables: { name: string; count: number }[];
   warnings: string[];
   duplicate: boolean;
 }
 
-export interface RsvpGuest {
+export interface Member {
   id: number;
   name: string;
-  companion: boolean;
-  status: Status;
-  diet: string;
-  table: string | null;
+  email: string;
+  role: 'dueno' | 'editor';
 }
 
 export interface Rsvp {
-  couple: string;
+  event: string;
+  hosts: string;
+  heading: string;
+  message: string;
   date: string;
   time: string;
   place: string;
@@ -90,8 +105,11 @@ export interface Rsvp {
   deadline: string;
   closed: boolean;
   name: string;
+  passes: number;
+  status: Status;
+  attending: number;
   responded: boolean;
-  guests: RsvpGuest[];
+  table: string;
 }
 
 export const STATUS_LABEL: Record<Status, string> = {
@@ -99,6 +117,16 @@ export const STATUS_LABEL: Record<Status, string> = {
   confirmado: 'Confirmado',
   no_asiste: 'No asiste',
 };
+
+/** Lugares que ocupa el grupo (igual que en el servidor). */
+export const headcount = (i: Pick<Invitation, 'status' | 'attending' | 'passes'>) =>
+  i.status === 'confirmado' ? i.attending : i.status === 'pendiente' ? i.passes : 0;
+
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export const waUrl = (number: string, text: string) => `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
+
+export const isLocal = (url: string) => /\/\/(localhost|127\.)/.test(url);
 
 export class ApiError extends Error {
   status: number;

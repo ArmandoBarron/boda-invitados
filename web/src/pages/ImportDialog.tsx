@@ -1,16 +1,16 @@
 import { useState } from 'react';
-import { useAdmin } from '../AdminLayout';
-import { api, STATUS_LABEL, type Planned } from '../api';
+import { plural, STATUS_LABEL, type Planned } from '../api';
+import { useEvent } from '../EventLayout';
 import { Field, Modal } from '../ui';
 
 const FIELDS = [
   { key: 'name', label: 'Nombre *', guess: /nombre|invitado|name/ },
-  { key: 'family', label: 'Familia (agrupa filas en una invitación)', guess: /familia|invitacion/ },
+  { key: 'family', label: 'Familia (junta filas en una invitación)', guess: /familia|invitacion/ },
   { key: 'phone', label: 'Teléfono', guess: /tel|cel|whats|phone|numero de/ },
   { key: 'passes', label: 'Pases / lugares', guess: /pase|lugares|boletos|personas|cantidad/ },
   { key: 'group', label: 'Grupo', guess: /grupo|lado|categoria|relacion/ },
+  { key: 'attending', label: 'Cuántos asisten', guess: /^(asisten|cuantos)/ },
   { key: 'status', label: 'Confirmación', guess: /estado|estatus|confirm|asist/ },
-  { key: 'diet', label: 'Alimentación', guess: /aliment|alerg|menu|dieta/ },
   { key: 'notes', label: 'Notas', guess: /nota|coment|observ/ },
   { key: 'table', label: 'Mesa', guess: /mesa/ },
 ] as const;
@@ -33,7 +33,7 @@ function guessMapping(headers: string[]): Mapping {
 }
 
 export function ImportDialog({ onClose }: { onClose: () => void }) {
-  const { act } = useAdmin();
+  const { call, act } = useEvent();
   const [file, setFile] = useState<{ headers: string[]; rows: string[][] } | null>(null);
   const [mapping, setMapping] = useState<Mapping>({});
   const [preview, setPreview] = useState<Planned[] | null>(null);
@@ -57,7 +57,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     guard(async () => {
       const form = new FormData();
       form.append('file', selected);
-      const parsed = await api<{ headers: string[]; rows: string[][] }>('POST', '/admin/import/parse', form);
+      const parsed = await call<{ headers: string[]; rows: string[][] }>('POST', '/import/parse', form);
       setFile(parsed);
       setMapping(guessMapping(parsed.headers));
       setPreview(null);
@@ -104,7 +104,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
               type="button"
               className="btn"
               disabled={busy || mapping.name === undefined}
-              onClick={() => guard(async () => setPreview(await api<Planned[]>('POST', '/admin/import/preview', body())))}
+              onClick={() => guard(async () => setPreview(await call<Planned[]>('POST', '/import/preview', body())))}
             >
               Ver vista previa
             </button>
@@ -120,9 +120,14 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
                     <strong className="font-medium">{p.name}</strong>
                     <span className="text-suave">
                       {' '}
-                      · {p.phone || 'sin teléfono'} · {p.guests.length} lugar(es)
+                      · {p.phone || 'sin teléfono'} · {plural(p.passes, 'lugar', 'lugares')}
                     </span>
-                    <div className="text-suave">{p.guests.map((g) => `${g.name} (${STATUS_LABEL[g.status].toLowerCase()})`).join(', ')}</div>
+                    <div className="text-suave">
+                      {[
+                        STATUS_LABEL[p.status] + (p.status === 'confirmado' ? `: ${p.attending}` : ''),
+                        ...p.tables.map((t) => `${t.name} (${t.count})`),
+                      ].join(' · ')}
+                    </div>
                     {p.warnings.length > 0 && <div className="text-espera">⚠ {p.warnings.join(' · ')}</div>}
                   </li>
                 ))}
@@ -138,12 +143,12 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
               disabled={busy || !toCreate.length}
               onClick={() =>
                 guard(async () => {
-                  if (await act(() => api('POST', '/admin/import/commit', body()))) onClose();
+                  if (await act(() => call('POST', '/import/commit', body()))) onClose();
                   else setError('No se pudo importar');
                 })
               }
             >
-              Importar {toCreate.length} invitaciones ({toCreate.reduce((n, p) => n + p.guests.length, 0)} personas)
+              Importar {toCreate.length} invitaciones ({toCreate.reduce((n, p) => n + p.passes, 0)} lugares)
             </button>
           </>
         )}

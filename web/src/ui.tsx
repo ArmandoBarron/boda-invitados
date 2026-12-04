@@ -4,7 +4,7 @@ import { STATUS_LABEL, type Status } from './api';
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    ref.current?.showModal();
+    if (!ref.current?.open) ref.current?.showModal();
   }, []);
   return (
     <dialog
@@ -42,6 +42,33 @@ export function StatusButton({ status, onChange }: { status: Status; onChange: (
     >
       {STATUS_LABEL[status]}
     </button>
+  );
+}
+
+export function Stepper({
+  value,
+  min,
+  max,
+  label,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  label: string;
+  onChange: (next: number) => void;
+}) {
+  const button = 'size-9 cursor-pointer rounded-full border border-linea bg-white text-lg text-tinta disabled:cursor-default disabled:opacity-35';
+  return (
+    <span role="group" aria-label={label} className="inline-flex items-center gap-2">
+      <button type="button" className={button} aria-label="Menos" disabled={value <= min} onClick={() => onChange(value - 1)}>
+        −
+      </button>
+      <span className="min-w-6 text-center tabular-nums">{value}</span>
+      <button type="button" className={button} aria-label="Más" disabled={value >= max} onClick={() => onChange(value + 1)}>
+        +
+      </button>
+    </span>
   );
 }
 

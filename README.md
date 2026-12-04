@@ -1,6 +1,6 @@
-# Invitaciones de boda
+# Invitaciones de eventos
 
-Lista de invitados, confirmaciones por WhatsApp (con página personal para responder) y acomodo en mesas.
+Lista de invitados por evento, confirmaciones por WhatsApp (con página personal para responder) y acomodo en mesas.
 
 ## Probarla en tu compu
 
@@ -10,17 +10,21 @@ Lista de invitados, confirmaciones por WhatsApp (con página personal para respo
 
 ## Cómo se usa
 
-1. **Ajustes**: novios, fecha, lugar, fecha límite y los textos de los mensajes.
-2. **Invitados → Importar**: tu Excel (.xlsx) o CSV. Una fila por persona (con una columna "Familia" para agruparlas) o una fila por familia con una columna de pases.
-3. **WhatsApp**: "Abrir en WhatsApp" abre el chat con el mensaje listo; tú das Enviar. Cada invitado confirma en su link.
-4. **Mesas**: crea las mesas y arrastra a la gente. Al terminar, **Publicar mesas** y avisa desde WhatsApp.
+1. **Mis eventos**: crea un evento o entra a uno.
+2. **Ajustes**: nombre, anfitriones, fecha, lugar, fecha límite y lo que dice la página de confirmación.
+3. **Invitados**: cada invitación es un grupo con sus pases. Impórtalos de Excel (.xlsx) o CSV: una fila por invitación con una columna de pases, o una fila por persona con una columna "Familia".
+4. **WhatsApp**: edita los textos con variables (`{nombre}`, `{pases}`, `{link}`…). "Abrir en WhatsApp" abre el chat con el mensaje listo; tú das Enviar.
+5. **Mesas**: cada ficha es un grupo que se mueve junto; para separarlo, tócala y elige cuántos mover. Al terminar, **Publicar mesas** y avisa por WhatsApp.
+6. **Equipo**: genera un link de un solo uso para que otra persona se registre y administre el evento.
+
+La cuenta de `.env` es la primera; las demás solo se crean con esos links.
 
 ## Publicarla (servidor casero)
 
 Los links solo funcionan para tus invitados si la app está publicada.
 
 1. En Cloudflare Zero Trust crea un túnel, agrega el hostname (p. ej. `boda.tudominio.com`) apuntando a `http://app:3000` y copia su token.
-2. En el `.env` del servidor: `PUBLIC_URL`, `COOKIE_SECURE=true`, `CLOUDFLARE_TUNNEL_TOKEN` y las cuentas.
+2. En el `.env` del servidor: `PUBLIC_URL`, `COOKIE_SECURE=true`, `CLOUDFLARE_TUNNEL_TOKEN` y tu cuenta.
 3. `docker compose --profile tunnel up -d --build`
 
 Deploy automático (opcional): registra un runner self-hosted con la etiqueta `boda`, crea el environment `produccion` con sus variables y secretos (ver `.github/workflows/deploy.yml`) y publica con `git push origin main:produccion`.
@@ -31,7 +35,9 @@ Todo está en `boda.db` dentro del volumen `boda-data`. Se guarda una copia diar
 
 Para restaurar: detén la app, copia `backups/boda-AAAA-MM-DD.db` sobre `boda.db`, borra `boda.db-wal` y `boda.db-shm`, y arranca de nuevo.
 
-La contraseña de una cuenta no cambia al editar `.env` después de creada.
+La contraseña de una cuenta no cambia al editar `.env` después de creada: se cambia en **Mis eventos → Cambiar contraseña**.
+
+Al actualizar desde la primera versión, los datos pasan solos al evento "Mi boda" (copia previa en `backups/antes-v2.db`).
 
 ## Desarrollo
 

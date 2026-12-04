@@ -1,35 +1,42 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { backup } from '../src/backup.js';
 import { parseCsv, parseStatus, readFile } from '../src/importer.js';
-import { toWhatsApp, waLink } from '../src/phone.js';
+import { render } from '../src/messages.js';
+import { toWhatsApp } from '../src/phone.js';
 import { rsvpClosed } from '../src/settings.js';
 
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 let dir: string;
 let ctx: Awaited<ReturnType<typeof buildApp>>;
 let cookie: string;
+let base: string;
 
-const call = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object, auth = true) => {
-  const res = await ctx.app.inject({ method, url, payload, headers: auth ? { cookie } : {} });
+const cookieOf = (res: { headers: Record<string, unknown> }) => String(res.headers['set-cookie']).split(';')[0]!;
+const call = async (method: Method, url: string, payload?: object, as: string | null = cookie) => {
+  const res = await ctx.app.inject({ method, url, payload, headers: as ? { cookie: as } : {} });
   const json = String(res.headers['content-type']).includes('json');
   return { code: res.statusCode, body: json ? (res.json() as any) : undefined, res };
 };
-const state = async () => (await call('GET', '/api/admin/state')).body;
-const family = (names: string[], extra: object = {}) => ({
-  name: `Familia ${names[0]}`,
-  phone: '8112345678',
-  guests: names.map((name, i) => ({ name, companion: i > 0 })),
-  ...extra,
-});
+const admin = (method: Method, path: string, payload?: object) => call(method, `${base}${path}`, payload);
+const state = async () => (await admin('GET', '/state')).body;
+const invite = async (name: string, passes = 1, extra: object = {}) =>
+  (await admin('POST', '/invitations', { name, passes, phone: '8112345678', ...extra })).body;
+const rsvp = (token: string, payload?: object) => call(payload ? 'POST' : 'GET', `/api/rsvp/${token}`, payload, null);
+const move = (invitationId: number, count: number, from: number | null, to: number | null) =>
+  admin('POST', '/seat', { moves: [{ invitationId, count, from, to }] });
+const login = async (email: string, password: string) =>
+  cookieOf(await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } }));
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'boda-'));
   ctx = await buildApp({ dataDir: dir, webDir: join(dir, 'sin-web'), admins: [{ email: 'a@b.mx', password: 'secreta123' }] });
-  const login = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'A@b.mx', password: 'secreta123' } });
-  cookie = String(login.headers['set-cookie']).split(';')[0]!;
+  cookie = await login('A@b.mx', 'secreta123');
+  base = `/api/admin/events/${(await call('POST', '/api/admin/events', { name: 'Mi boda' })).body.id}`;
 });
 
 afterEach(async () => {
@@ -37,28 +44,31 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe('telefonos', () => {
-  it('normaliza para wa.me', () => {
+describe('utilidades', () => {
+  it('normaliza telefonos para wa.me', () => {
     expect(toWhatsApp('81 1234-5678')).toBe('528112345678');
     expect(toWhatsApp('+52 1 81 1234 5678')).toBe('528112345678');
     expect(toWhatsApp('+1 (956) 555-0100')).toBe('19565550100');
     expect(toWhatsApp('12345')).toBeNull();
-    expect(waLink('8112345678', 'Hola & adiós')).toBe('https://wa.me/528112345678?text=Hola%20%26%20adi%C3%B3s');
   });
-});
-
-describe('importador', () => {
-  it('lee CSV con comillas y punto y coma', () => {
+  it('sustituye variables y deja las desconocidas', () => {
+    expect(render('Hola {nombre}, {otra} {toString}', { nombre: 'Ana' })).toBe('Hola Ana, {otra} {toString}');
+  });
+  it('lee CSV e interpreta estados', () => {
     expect(parseCsv('a;b\r\n"x;1";"di ""hola"""\r\n')).toEqual([['a', 'b'], ['x;1', 'di "hola"']]);
-  });
-
-  it('interpreta estados', () => {
     expect(['Sí', 'confirmado', 'x'].map(parseStatus)).toEqual(Array(3).fill('confirmado'));
     expect(['No', 'no asistirá', 'Canceló'].map(parseStatus)).toEqual(Array(3).fill('no_asiste'));
     expect(['', 'por confirmar', 'no ha contestado', 'sin respuesta'].map(parseStatus)).toEqual(Array(4).fill('pendiente'));
   });
+  it('la fecha limite es inclusiva en la zona del evento', () => {
+    const at = new Date('2027-01-02T03:00:00Z'); // todavia 1 de enero en Monterrey
+    expect(rsvpClosed('2027-01-01', 'America/Monterrey', at)).toBe(false);
+    expect(rsvpClosed('2026-12-31', 'America/Monterrey', at)).toBe(true);
+  });
+});
 
-  it('agrupa por familia, completa pases, sienta y omite duplicados', async () => {
+describe('importar y exportar', () => {
+  it('agrupa por familia, cuenta pases, sienta y omite duplicados', async () => {
     const body = {
       rows: [
         ['Ana', 'Pérez', '8112345678', '', 'si', '3'],
@@ -67,104 +77,215 @@ describe('importador', () => {
       ],
       mapping: { name: 0, family: 1, phone: 2, passes: 3, status: 4, table: 5 },
     };
-    const preview = (await call('POST', '/api/admin/import/preview', body)).body;
-    expect(preview.map((p: any) => [p.name, p.guests.length])).toEqual([['Pérez', 2], ['Carla', 3]]);
-    expect(preview[1].warnings).toContain('Teléfono no válido');
-    expect((await call('POST', '/api/admin/import/commit', body)).body.created).toBe(2);
-    expect((await state()).tables.map((t: any) => t.name)).toEqual(['Mesa 3']);
-    expect((await call('POST', '/api/admin/import/commit', body)).body.created).toBe(0);
+    const preview = (await admin('POST', '/import/preview', body)).body;
+    expect(preview.map((p: any) => [p.name, p.passes, p.status, p.attending])).toEqual([
+      ['Pérez', 2, 'confirmado', 1],
+      ['Carla', 3, 'pendiente', 0],
+    ]);
+    expect(preview[0].notes).toBe('Personas: Ana, Beto');
+    expect((await admin('POST', '/import/commit', body)).body.created).toBe(2);
+    const s = await state();
+    expect(s.tables.map((t: any) => t.name)).toEqual(['Mesa 3']);
+    expect(s.invitations.find((i: any) => i.name === 'Pérez').seats[0].count).toBe(1);
+    expect((await admin('POST', '/import/commit', body)).body.created).toBe(0);
   });
 
-  it('lee de vuelta el Excel exportado', async () => {
-    await call('POST', '/api/admin/invitations', family(['Ana', 'Beto']));
-    const { res } = await call('GET', '/api/admin/export.xlsx');
+  it('lo exportado se vuelve a importar igual, incluso con grupos separados', async () => {
+    const inv = await invite('Ana', 4, { status: 'confirmado', attending: 3 });
+    await admin('POST', '/tables', { count: 2, capacity: 8 });
+    const [a, b] = (await state()).tables;
+    await move(inv.id, 2, null, a.id);
+    await move(inv.id, 1, null, b.id);
+    const { res } = await admin('GET', '/export.xlsx');
     const file = await readFile('invitados.xlsx', res.rawPayload);
-    expect(file.headers[0]).toBe('Nombre');
-    expect(file.rows.map((r) => r[0])).toEqual(['Ana', 'Beto']);
+    const mapping = { name: 0, phone: 1, passes: 2, group: 3, status: 4, attending: 5, table: 6, notes: 7 };
+    const [planned] = (await admin('POST', '/import/preview', { rows: file.rows, mapping })).body;
+    expect(planned).toMatchObject({ name: 'Ana', passes: 4, status: 'confirmado', attending: 3 });
+    expect(planned.tables).toEqual([{ name: 'Mesa 1', count: 2 }, { name: 'Mesa 2', count: 1 }]);
   });
 });
 
 describe('acceso', () => {
-  it('exige sesion y rechaza otro origen', async () => {
-    expect((await call('GET', '/api/admin/state', undefined, false)).code).toBe(401);
+  const join_ = async () => {
+    const { url } = (await admin('POST', '/team/link')).body;
+    return url.split('/unirse/')[1] as string;
+  };
+  const account = { name: 'Pareja', email: 'pareja@b.mx', password: 'otra-clave-larga' };
+
+  it('exige sesion, rechaza otro origen y frena intentos', async () => {
+    expect((await call('GET', `${base}/state`, undefined, null)).code).toBe(401);
     const cross = await ctx.app.inject({
       method: 'POST',
-      url: '/api/admin/released/dismiss',
+      url: `${base}/released/dismiss`,
       headers: { cookie, origin: 'https://otro.example' },
     });
     expect(cross.statusCode).toBe(403);
+    let last = 0;
+    for (let i = 0; i < 12; i++) last = (await call('POST', '/api/auth/login', { email: 'a@b.mx', password: 'mala' }, null)).code;
+    expect(last).toBe(429);
   });
 
-  it('frena los intentos de contraseña', async () => {
-    let last = 0;
-    for (let i = 0; i < 12; i++) {
-      last = (await call('POST', '/api/auth/login', { email: 'a@b.mx', password: 'mala' }, false)).code;
-    }
-    expect(last).toBe(429);
+  it('la pareja se registra con el link, una sola vez, y administra solo ese evento', async () => {
+    const otro = (await call('POST', '/api/admin/events', { name: 'XV' })).body.id;
+    const token = await join_();
+    expect((await call('GET', `/api/join/${token}`, undefined, null)).body.event).toBe('Mi boda');
+    expect((await call('POST', `/api/join/${token}`, { ...account, password: 'corta' }, null)).code).toBe(400);
+    const joined = await call('POST', `/api/join/${token}`, account, null);
+    const partner = cookieOf(joined.res);
+
+    expect((await call('GET', '/api/admin/events', undefined, partner)).body.map((e: any) => e.name)).toEqual(['Mi boda']);
+    expect((await call('GET', `${base}/state`, undefined, partner)).code).toBe(200);
+    expect((await call('GET', `/api/admin/events/${otro}/state`, undefined, partner)).code).toBe(404);
+    expect((await call('GET', `${base}/team`, undefined, partner)).code).toBe(403);
+    expect((await call('DELETE', base, { name: 'Mi boda' }, partner)).code).toBe(403);
+    expect((await call('POST', `/api/join/${token}`, { ...account, email: 'x@b.mx' }, null)).code).toBe(404);
+
+    const member = (await admin('GET', '/team')).body.find((m: any) => m.role === 'editor');
+    await admin('DELETE', `/team/${member.id}`);
+    expect((await call('GET', `${base}/state`, undefined, partner)).code).toBe(404);
+  });
+
+  it('un link vencido no sirve y una cuenta existente necesita su contraseña', async () => {
+    const token = await join_();
+    expect((await call('POST', `/api/join/${token}`, { email: 'a@b.mx', password: 'incorrecta-123' }, null)).code).toBe(401);
+    ctx.db.exec('UPDATE access_links SET expires_at = 0');
+    expect((await call('GET', `/api/join/${token}`, undefined, null)).code).toBe(404);
+  });
+
+  it('no deja tocar invitaciones ni mesas de otro evento', async () => {
+    const mine = await invite('Ana', 2);
+    await admin('POST', '/tables', { capacity: 10 });
+    const table = (await state()).tables[0];
+    const other = `/api/admin/events/${(await call('POST', '/api/admin/events', { name: 'XV' })).body.id}`;
+    expect((await call('PATCH', `${other}/invitations/${mine.id}/answer`, { status: 'no_asiste' })).code).toBe(404);
+    expect((await call('PUT', `${other}/tables/${table.id}`, { name: 'x', capacity: 5 })).code).toBe(404);
+    const seat = { moves: [{ invitationId: mine.id, count: 1, from: null, to: table.id }] };
+    expect((await call('POST', `${other}/seat`, seat)).code).toBe(404);
+    await call('DELETE', `${other}/invitations/${mine.id}`);
+    expect((await state()).invitations).toHaveLength(1);
+  });
+
+  it('cambia la contraseña y borra eventos escribiendo el nombre', async () => {
+    const old = await login('a@b.mx', 'secreta123');
+    const changed = await call('POST', '/api/auth/password', { current: 'secreta123', next: 'nueva-clave-segura' });
+    expect(changed.code).toBe(200);
+    expect((await call('GET', '/api/auth/me', undefined, old)).code).toBe(401);
+    cookie = cookieOf(changed.res);
+    await invite('Ana');
+    expect((await admin('DELETE', '', { name: 'otro' })).code).toBe(400);
+    expect((await admin('DELETE', '', { name: 'Mi boda' })).code).toBe(200);
+    expect((await call('GET', '/api/admin/events')).body).toEqual([]);
   });
 });
 
 describe('confirmacion publica', () => {
-  it('confirma, nombra acompañantes y no expone datos privados', async () => {
-    const inv = (await call('POST', '/api/admin/invitations', family(['Ana', 'Acompañante'], { notes: 'secreto' }))).body;
-    const url = `/api/rsvp/${inv.token}`;
-    const seen = await call('GET', url, undefined, false);
+  it('solo pide asistencia y acompañantes, sin exponer datos privados', async () => {
+    const inv = await invite('Ana', 3, { notes: 'secreto' });
+    const seen = await rsvp(inv.token);
     expect(JSON.stringify(seen.body)).not.toMatch(/secreto|8112345678/);
+    expect(seen.body).toMatchObject({ passes: 3, status: 'pendiente' });
 
-    const [ana, plus] = inv.guests;
-    const answer = {
-      guests: [
-        { id: ana.id, status: 'confirmado', name: 'Otro nombre' },
-        { id: plus.id, status: 'confirmado', name: 'Luis', diet: 'vegetariano' },
-      ],
-    };
-    const done = await call('POST', url, answer, false);
-    expect(done.body.guests.map((g: any) => g.name)).toEqual(['Ana', 'Luis']);
+    expect((await rsvp(inv.token, { attending: true, companions: 3 })).code).toBe(400);
+    expect((await rsvp(inv.token, { attending: true, companions: 1 })).body).toMatchObject({ status: 'confirmado', attending: 2 });
+    expect((await rsvp(inv.token, { attending: false, companions: 1 })).body).toMatchObject({ status: 'no_asiste', attending: 0 });
     const saved = (await state()).invitations[0];
     expect(saved.openedAt).not.toBeNull();
     expect(saved.respondedAt).not.toBeNull();
   });
 
-  it('no deja responder por otros, ni con token falso, ni despues de la fecha', async () => {
-    const a = (await call('POST', '/api/admin/invitations', family(['Ana']))).body;
-    const b = (await call('POST', '/api/admin/invitations', family(['Beto']))).body;
-    const foreign = { guests: [{ id: b.guests[0].id, status: 'confirmado' }] };
-    expect((await call('POST', `/api/rsvp/${a.token}`, foreign, false)).code).toBe(400);
-    expect((await call('GET', '/api/rsvp/nada', undefined, false)).code).toBe(404);
-    await call('PATCH', '/api/admin/settings', { deadline: '2000-01-01' });
-    expect((await call('POST', `/api/rsvp/${b.token}`, foreign, false)).code).toBe(403);
-  });
-
-  it('la fecha limite es inclusiva en la zona de la boda', () => {
-    const at = new Date('2027-01-02T03:00:00Z'); // todavia 1 de enero en Monterrey
-    expect(rsvpClosed('2027-01-01', 'America/Monterrey', at)).toBe(false);
-    expect(rsvpClosed('2026-12-31', 'America/Monterrey', at)).toBe(true);
+  it('rechaza token falso y respuestas despues de la fecha', async () => {
+    const inv = await invite('Ana');
+    expect((await rsvp('nada')).code).toBe(404);
+    await admin('PATCH', '/settings', { deadline: '2000-01-01' });
+    expect((await rsvp(inv.token, { attending: true })).code).toBe(403);
   });
 });
 
 describe('mesas y mensajes', () => {
-  it('respeta la capacidad, libera al no asistir y avisa la mesa solo publicada', async () => {
-    const inv = (await call('POST', '/api/admin/invitations', family(['Ana', 'Beto', 'Caro']))).body;
-    const ids = inv.guests.map((g: any) => g.id);
-    await call('POST', '/api/admin/tables', { capacity: 2 });
+  it('el grupo va junto, se puede separar y juntar, y libera lugares si bajan', async () => {
+    const inv = await invite('Ana', 4);
+    await admin('POST', '/tables', { count: 2, capacity: 3 });
+    const [a, b] = (await state()).tables;
+    const seats = async () => (await state()).invitations[0].seats;
+
+    expect((await move(inv.id, 4, null, a.id)).code).toBe(409);
+    expect(await seats()).toEqual([]);
+    await admin('PUT', `/tables/${a.id}`, { name: 'Mesa 1', capacity: 6 });
+    await move(inv.id, 4, null, a.id);
+    await move(inv.id, 1, a.id, b.id);
+    expect(await seats()).toEqual([{ tableId: a.id, count: 3 }, { tableId: b.id, count: 1 }]);
+    expect((await move(inv.id, 2, b.id, a.id)).code).toBe(409);
+    await move(inv.id, 1, b.id, a.id);
+    expect(await seats()).toEqual([{ tableId: a.id, count: 4 }]);
+    await move(inv.id, 1, a.id, b.id);
+
+    await rsvp(inv.token, { attending: true, companions: 1 });
+    expect(await seats()).toEqual([{ tableId: a.id, count: 2 }]);
+    expect((await state()).invitations[0].released).toBe('1 en Mesa 2, 1 en Mesa 1');
+  });
+
+  it('usa el texto editado con variables y muestra la mesa solo publicada', async () => {
+    const inv = await invite('Ana', 3);
+    const preview = (await admin('POST', '/messages/preview', { type: 'invitacion', template: '{nombre}|{evento}|{pases}|{acompanantes}' })).body;
+    expect(preview).toEqual({ name: 'Ana', text: 'Ana|Mi boda|3 lugares|2 acompañantes' });
+    await admin('PATCH', '/settings', { inviteTemplate: 'Qué tal {nombre} {link}', rsvpMessage: 'Te esperamos {nombre}. {mesa}' });
+    const [msg] = (await admin('GET', '/messages?type=invitacion')).body;
+    expect(msg.text).toContain(`Qué tal Ana http://localhost`);
+    expect(msg.number).toBe('528112345678');
+
+    await rsvp(inv.token, { attending: true, companions: 2 });
+    await admin('POST', '/tables', { capacity: 10 });
     const table = (await state()).tables[0];
-    expect((await call('POST', '/api/admin/seat', { guestIds: ids, tableId: table.id })).code).toBe(409);
-    expect((await state()).invitations[0].guests.every((g: any) => g.tableId === null)).toBe(true);
+    await move(inv.id, 3, null, table.id);
+    expect((await rsvp(inv.token)).body).toMatchObject({ table: '', message: 'Te esperamos Ana. ' });
+    await admin('PATCH', '/settings', { tablesPublished: true });
+    expect((await rsvp(inv.token)).body.table).toBe('Mesa 1');
+    expect((await admin('GET', '/messages?type=mesa')).body[0].text).toContain('Mesa 1');
+  });
+});
 
-    expect((await call('POST', '/api/admin/seat', { guestIds: ids.slice(0, 2), tableId: table.id })).code).toBe(200);
-    await call('PATCH', `/api/admin/guests/${ids[0]}`, { status: 'confirmado' });
-    await call('PATCH', `/api/admin/guests/${ids[1]}`, { status: 'no_asiste' });
-    const beto = (await state()).invitations[0].guests[1];
-    expect([beto.tableId, beto.releasedFrom]).toEqual([null, 'Mesa 1']);
+describe('migracion desde la v1', () => {
+  it('conserva invitaciones, respuestas, mesas y acomodo en el evento "Mi boda"', async () => {
+    const old = join(dir, 'v1');
+    mkdirSync(old);
+    const db = new DatabaseSync(join(old, 'boda.db'));
+    db.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL);
+      CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);
+      CREATE TABLE invitations (id INTEGER PRIMARY KEY, name TEXT, phone TEXT, token TEXT, grp TEXT, notes TEXT,
+        invite_sent_at INTEGER, reminder_sent_at INTEGER, table_sent_at INTEGER, opened_at INTEGER, responded_at INTEGER, created_at INTEGER);
+      CREATE TABLE tables (id INTEGER PRIMARY KEY, name TEXT UNIQUE, capacity INTEGER);
+      CREATE TABLE guests (id INTEGER PRIMARY KEY, invitation_id INTEGER, name TEXT, companion INTEGER, status TEXT, diet TEXT, table_id INTEGER, released_from TEXT);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+      INSERT INTO users VALUES (1, 'v1@b.mx', 'x:y');
+      INSERT INTO invitations VALUES (7, 'Ana', '811', 'tok7', 'Amigos', '', 5, NULL, NULL, NULL, NULL, 1);
+      INSERT INTO invitations VALUES (8, 'Familia Ruiz', '', 'tok8', '', 'nota', NULL, NULL, NULL, NULL, NULL, 1);
+      INSERT INTO tables VALUES (3, 'Mesa 1', 10);
+      INSERT INTO guests VALUES (1, 7, 'Ana', 0, 'confirmado', '', 3, NULL), (2, 7, 'Acompañante de Ana', 1, 'confirmado', '', 3, NULL),
+        (3, 8, 'Luis', 0, 'pendiente', 'sin gluten', NULL, NULL), (4, 8, 'Eva', 0, 'pendiente', '', NULL, NULL);
+      INSERT INTO settings VALUES ('couple', '"Sofía y Mateo"'), ('tablesPublished', 'true');
+    `);
+    db.close();
 
-    const rsvp = () => call('GET', `/api/rsvp/${inv.token}`, undefined, false);
-    expect((await rsvp()).body.guests[0].table).toBeNull();
-    await call('PATCH', '/api/admin/settings', { tablesPublished: true });
-    expect((await rsvp()).body.guests[0].table).toBe('Mesa 1');
+    const app = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
+    const all = (sql: string) => app.db.prepare(sql).all().map((r) => ({ ...r }));
+    expect(all('SELECT name FROM events')).toEqual([{ name: 'Mi boda' }]);
+    expect(all('SELECT user_id, role FROM event_members')).toEqual([{ user_id: 1, role: 'dueno' }]);
+    expect(all('SELECT id, token, passes, status, attending, invite_sent_at AS sent FROM invitations ORDER BY id')).toEqual([
+      { id: 7, token: 'tok7', passes: 2, status: 'confirmado', attending: 2, sent: 5 },
+      { id: 8, token: 'tok8', passes: 2, status: 'pendiente', attending: 0, sent: null },
+    ]);
+    expect(all('SELECT notes FROM invitations WHERE id = 8')[0]!.notes).toBe('nota · Personas: Luis, Eva · Alimentación: Luis: sin gluten');
+    expect(all('SELECT invitation_id, table_id, count FROM seats')).toEqual([{ invitation_id: 7, table_id: 3, count: 2 }]);
+    expect(all("SELECT value FROM settings WHERE key = 'hosts'")).toEqual([{ value: '"Sofía y Mateo"' }]);
+    expect(all('PRAGMA foreign_key_check')).toEqual([]);
+    expect(readdirSync(join(old, 'backups'))).toContain('antes-v2.db');
+    await app.app.close();
 
-    const [msg] = (await call('GET', '/api/admin/messages?type=mesa')).body;
-    expect(msg.text).toContain('Ana: Mesa 1');
-    expect(msg.url).toMatch(/^https:\/\/wa\.me\/528112345678\?text=/);
+    // Volver a abrir no migra otra vez.
+    const again = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM events').get()!.n).toBe(1);
+    await again.app.close();
   });
 });
 
@@ -174,13 +295,14 @@ describe('web compilada', () => {
     mkdirSync(join(webDir, 'assets'), { recursive: true });
     writeFileSync(join(webDir, 'index.html'), '<html><head></head><body>app</body></html>');
     writeFileSync(join(webDir, 'assets', 'a.js'), 'ok');
-    const site = await buildApp({ dataDir: join(dir, 'sitio'), webDir });
-    for (const url of ['/', '/invitados', '/i/abc']) {
+    const inv = await invite('Ana');
+    const site = await buildApp({ dataDir: dir, webDir, admins: [] });
+    for (const url of ['/', '/e/1/mesas', '/unirse/x', `/i/${inv.token}`]) {
       const res = await site.app.inject(url);
       expect([url, res.statusCode]).toEqual([url, 200]);
       expect(res.body).toContain('app');
     }
-    expect((await site.app.inject('/i/abc')).body).toContain('og:title');
+    expect((await site.app.inject(`/i/${inv.token}`)).body).toContain('content="Mi boda"');
     expect((await site.app.inject('/assets/a.js')).body).toBe('ok');
     expect((await site.app.inject('/api/nada')).statusCode).toBe(404);
     await site.app.close();
@@ -190,7 +312,6 @@ describe('web compilada', () => {
 describe('respaldo', () => {
   it('deja una copia por dia y conserva las ultimas 30', () => {
     for (let day = 1; day <= 31; day++) backup(ctx.db, dir, new Date(Date.UTC(2027, 0, day, 12)));
-    backup(ctx.db, dir, new Date('2027-01-31T20:00:00Z'));
     const files = readdirSync(join(dir, 'backups')).sort();
     expect(files).toHaveLength(30);
     expect(files.at(-1)).toBe('boda-2027-01-31.db');

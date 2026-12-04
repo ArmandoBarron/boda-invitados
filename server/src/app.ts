@@ -9,9 +9,11 @@ import { ZodError } from 'zod';
 import { registerAdmin } from './admin.js';
 import { ensureAdmins, registerAuth } from './auth.js';
 import { loadConfig, type Config } from './config.js';
+import { invitationByToken } from './data.js';
 import { openDb } from './db.js';
+import { registerJoin } from './members.js';
 import { TRUSTED_PROXIES } from './ratelimit.js';
-import { registerRsvp } from './rsvp.js';
+import { eventNameOf, registerRsvp } from './rsvp.js';
 import { getSettings, longDate } from './settings.js';
 
 const escapeHtml = (s: string) =>
@@ -55,7 +57,8 @@ export async function buildApp(overrides: Partial<Config> = {}) {
   app.get('/api/health', async () => ({ ok: true }));
   registerAuth(app, db, config);
   registerAdmin(app, db, config, baseUrl);
-  registerRsvp(app, db, config);
+  registerJoin(app, db, config);
+  registerRsvp(app, db, config, baseUrl);
 
   const indexFile = join(config.webDir, 'index.html');
   if (existsSync(indexFile)) {
@@ -65,12 +68,15 @@ export async function buildApp(overrides: Partial<Config> = {}) {
     app.setNotFoundHandler((req, reply) => {
       if (req.method !== 'GET' || req.url.startsWith('/api/')) return reply.code(404).send({ error: 'No encontrado' });
       let html = index;
-      // Vista previa del link en WhatsApp: solo datos generales de la boda.
-      if (req.url.startsWith('/i/')) {
-        const s = getSettings(db);
+      // Vista previa del link en WhatsApp: solo datos generales del evento.
+      const token = /^\/i\/([\w-]+)/.exec(req.url)?.[1];
+      const inv = token ? invitationByToken(db, token) : undefined;
+      if (inv) {
+        const s = getSettings(db, inv.eventId);
+        const title = eventNameOf(db, inv.eventId);
         const description = [longDate(s.date), s.place].filter(Boolean).join(' · ') || 'Confirma tu asistencia';
         const meta =
-          `<meta property="og:title" content="${escapeHtml(s.couple)}">` +
+          `<meta property="og:title" content="${escapeHtml(title)}">` +
           `<meta property="og:description" content="${escapeHtml(description)}">` +
           '<meta name="robots" content="noindex">';
         html = html.replace('</head>', () => `${meta}</head>`);

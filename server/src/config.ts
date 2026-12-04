@@ -19,10 +19,9 @@ export interface Config {
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const e = process.env;
-  const admins = [
-    { email: e.ADMIN_EMAIL, password: e.ADMIN_PASSWORD },
-    { email: e.ADMIN2_EMAIL, password: e.ADMIN2_PASSWORD },
-  ].filter((a): a is Admin => Boolean(a.email && a.password));
+  const admins = [{ email: e.ADMIN_EMAIL, password: e.ADMIN_PASSWORD }].filter((a): a is Admin =>
+    Boolean(a.email && a.password),
+  );
   return {
     port: Number(e.PORT || 3000),
     dataDir: resolve(e.DATA_DIR || '../data'),

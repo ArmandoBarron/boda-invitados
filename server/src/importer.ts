@@ -1,13 +1,21 @@
 import { readSheet } from 'read-excel-file/node';
-import { addGuest, createInvitation, listInvitations, seatGuests, type Status } from './data.js';
+import {
+  createInvitation,
+  headcount,
+  listInvitations,
+  MAX_PASSES,
+  moveSeats,
+  seatedAt,
+  setAnswer,
+  type Status,
+} from './data.js';
 import { one, run, tx, type Db } from './db.js';
 import { toWhatsApp } from './phone.js';
 import { HttpError, normalize } from './util.js';
 
 export const MAX_ROWS = 2000;
-const MAX_SEATS = 30;
 
-export const FIELDS = ['name', 'family', 'phone', 'passes', 'group', 'status', 'diet', 'notes', 'table'] as const;
+export const FIELDS = ['name', 'family', 'phone', 'passes', 'group', 'status', 'attending', 'notes', 'table'] as const;
 export type Field = (typeof FIELDS)[number];
 /** Campo -> indice de columna. */
 export type Mapping = Partial<Record<Field, number>>;
@@ -76,26 +84,43 @@ export function parseStatus(value: string): Status {
   return 'pendiente';
 }
 
+/** "3" -> Mesa 3; "Mesa 1 (3), Mesa 2 (1)" (como lo exporta la app) -> dos partes. */
+function parseTables(value: string): { name: string; count?: number }[] {
+  return value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const match = /^(.*?)\s*\((\d+)\)$/.exec(part);
+      const name = (match ? match[1]! : part).slice(0, 40);
+      return { name: /^\d+$/.test(name) ? `Mesa ${name}` : name, count: match ? Number(match[2]) : undefined };
+    });
+}
+
 export interface Planned {
   name: string;
   phone: string;
   group: string;
   notes: string;
-  guests: { name: string; companion: boolean; status: Status; diet: string; table: string }[];
+  passes: number;
+  status: Status;
+  attending: number;
+  tables: { name: string; count: number }[];
   warnings: string[];
   duplicate: boolean;
 }
 
 /**
  * Convierte filas en invitaciones. Con columna "familia" las filas que la comparten forman una sola
- * invitacion; sin ella cada fila es una. "pases" agrega acompanantes hasta completar el numero.
+ * invitacion (una persona por fila); sin ella cada fila es una, con sus pases.
  */
-export function planImport(db: Db, rows: string[][], mapping: Mapping): Planned[] {
+export function planImport(db: Db, eventId: number, rows: string[][], mapping: Mapping): Planned[] {
   if (mapping.name === undefined) throw new HttpError(400, 'Indica qué columna tiene el nombre');
   const cell = (row: string[], field: Field) => {
     const column = mapping[field];
     return column === undefined ? '' : (row[column] ?? '').trim();
   };
+  const number = (row: string[], field: Field) => Math.max(0, Math.floor(Number(cell(row, field))) || 0);
 
   const groups = new Map<string, string[][]>();
   rows.forEach((row, i) => {
@@ -105,7 +130,7 @@ export function planImport(db: Db, rows: string[][], mapping: Mapping): Planned[
     groups.set(key, [...(groups.get(key) ?? []), row]);
   });
 
-  const existing = listInvitations(db);
+  const existing = listInvitations(db, eventId);
   const names = new Set(existing.map((i) => normalize(i.name)));
   const phones = new Set(existing.map((i) => toWhatsApp(i.phone)).filter(Boolean));
 
@@ -115,65 +140,70 @@ export function planImport(db: Db, rows: string[][], mapping: Mapping): Planned[
     const phone = first('phone').slice(0, 40);
     const warnings: string[] = [];
 
-    const guests = members.map((r) => ({
-      name: cell(r, 'name').slice(0, 120),
-      companion: false,
-      status: parseStatus(cell(r, 'status')),
-      diet: cell(r, 'diet').slice(0, 200),
-      table: cell(r, 'table').slice(0, 40),
-    }));
+    const declared = Math.max(members.length, ...members.map((r) => number(r, 'passes')));
+    const passes = Math.min(MAX_PASSES, declared);
+    if (declared > MAX_PASSES) warnings.push(`Se limitó a ${MAX_PASSES} pases`);
 
-    const passes = Math.max(0, ...members.map((r) => Math.floor(Number(cell(r, 'passes'))) || 0));
-    if (Math.max(passes, guests.length) > MAX_SEATS) warnings.push(`Se limitó a ${MAX_SEATS} pases`);
-    guests.splice(MAX_SEATS);
-    while (guests.length < Math.min(passes, MAX_SEATS)) {
-      guests.push({ ...guests[0]!, name: `Acompañante de ${name}`.slice(0, 120), companion: true, diet: '' });
+    const statuses = members.map((r) => parseStatus(cell(r, 'status')));
+    const yes = statuses.filter((s) => s === 'confirmado').length;
+    const status: Status = yes ? 'confirmado' : statuses.every((s) => s === 'no_asiste') ? 'no_asiste' : 'pendiente';
+    let attending = 0;
+    if (status === 'confirmado') {
+      // Una sola fila confirmada vale por todos sus pases; varias filas se cuentan una por una.
+      attending = Math.min(passes, number(members[0]!, 'attending') || (members.length === 1 ? passes : yes));
     }
 
-    const number = toWhatsApp(phone);
+    const seats = new Map<string, number>();
+    const going = headcount({ status, attending, passes });
+    let free = going;
+    members.forEach((row, i) => {
+      for (const t of parseTables(cell(row, 'table'))) {
+        if (members.length > 1 && statuses[i] === 'no_asiste') continue;
+        const count = Math.min(free, t.count ?? (members.length === 1 ? going : 1));
+        if (count > 0) seats.set(t.name, (seats.get(t.name) ?? 0) + count);
+        free -= count;
+      }
+    });
+
+    const others = members.length > 1 ? members.map((r) => cell(r, 'name')).filter((n) => n !== name) : [];
+    const notes = [first('notes'), others.length ? `Personas: ${others.join(', ')}` : ''].filter(Boolean).join(' · ');
+
+    const valid = toWhatsApp(phone);
     if (!phone) warnings.push('Sin teléfono');
-    else if (!number) warnings.push('Teléfono no válido');
+    else if (!valid) warnings.push('Teléfono no válido');
     const duplicate = names.has(normalize(name));
     if (duplicate) warnings.push('Ya existe una invitación con ese nombre');
-    else if (number && phones.has(number)) warnings.push('Teléfono repetido');
+    else if (valid && phones.has(valid)) warnings.push('Teléfono repetido');
     names.add(normalize(name));
-    if (number) phones.add(number);
+    if (valid) phones.add(valid);
 
     return {
       name,
       phone,
       group: first('group').slice(0, 60),
-      notes: first('notes').slice(0, 500),
-      guests,
+      notes: notes.slice(0, 500),
+      passes,
+      status,
+      attending,
+      tables: [...seats].map(([table, count]) => ({ name: table, count })),
       warnings,
       duplicate,
     };
   });
 }
 
-/** "3" -> "Mesa 3" */
-const tableName = (raw: string) => (/^\d+$/.test(raw) ? `Mesa ${raw}` : raw);
-
-export function commitImport(db: Db, planned: Planned[], defaultCapacity: number): number {
+export function commitImport(db: Db, eventId: number, planned: Planned[], defaultCapacity: number): number {
   return tx(db, () => {
-    const seats = new Map<string, number[]>();
     for (const p of planned) {
-      const invitationId = createInvitation(db, p);
-      for (const g of p.guests) {
-        const id = addGuest(db, invitationId, g);
-        if (g.table && g.status !== 'no_asiste') {
-          const name = tableName(g.table);
-          seats.set(name, [...(seats.get(name) ?? []), id]);
-        }
+      const id = createInvitation(db, eventId, p);
+      setAnswer(db, id, p.status, p.attending);
+      for (const t of p.tables) {
+        run(db, 'INSERT OR IGNORE INTO tables (event_id, name, capacity) VALUES (?, ?, ?)', eventId, t.name, defaultCapacity);
+        const table = one<{ id: number }>(db, 'SELECT id FROM tables WHERE event_id = ? AND name = ?', eventId, t.name)!;
+        // Lo que ya venia acomodado en el archivo manda: si no cabe, la mesa crece.
+        run(db, 'UPDATE tables SET capacity = MAX(capacity, ?) WHERE id = ?', seatedAt(db, table.id) + t.count, table.id);
+        moveSeats(db, eventId, id, t.count, null, table.id);
       }
-    }
-    // Lo que ya venia acomodado en el archivo manda: si no cabe, la mesa crece.
-    for (const [name, ids] of seats) {
-      run(db, 'INSERT OR IGNORE INTO tables (name, capacity) VALUES (?, ?)', name, defaultCapacity);
-      const { id } = one<{ id: number }>(db, 'SELECT id FROM tables WHERE name = ?', name)!;
-      const { n } = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM guests WHERE table_id = ?', id)!;
-      run(db, 'UPDATE tables SET capacity = MAX(capacity, ?) WHERE id = ?', n + ids.length, id);
-      seatGuests(db, ids, id);
     }
     return planned.length;
   });

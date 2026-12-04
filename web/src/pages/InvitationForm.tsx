@@ -1,31 +1,18 @@
 import { useState, type FormEvent } from 'react';
-import { useAdmin } from '../AdminLayout';
-import { api, STATUS_LABEL, type Invitation, type Status } from '../api';
+import { STATUS_LABEL, type Invitation, type Status } from '../api';
+import { useEvent } from '../EventLayout';
 import { Field, Modal } from '../ui';
 
-interface Draft {
-  key: number;
-  id?: number;
-  name: string;
-  companion: boolean;
-  status: Status;
-  diet: string;
-}
-
-let nextKey = -1;
-const emptyGuest = (companion: boolean, name = ''): Draft => ({ key: nextKey--, name, companion, status: 'pendiente', diet: '' });
-
 export function InvitationForm({ invitation, groups, onClose }: { invitation: Invitation | null; groups: string[]; onClose: () => void }) {
-  const { act } = useAdmin();
+  const { call, act } = useEvent();
   const [name, setName] = useState(invitation?.name ?? '');
   const [phone, setPhone] = useState(invitation?.phone ?? '');
   const [group, setGroup] = useState(invitation?.group ?? '');
   const [notes, setNotes] = useState(invitation?.notes ?? '');
-  const [guests, setGuests] = useState<Draft[]>(invitation?.guests.map((g) => ({ ...g, key: g.id })) ?? [emptyGuest(false)]);
+  const [passes, setPasses] = useState(invitation?.passes ?? 1);
+  const [status, setStatus] = useState<Status>(invitation?.status ?? 'pendiente');
+  const [attending, setAttending] = useState(invitation?.attending || invitation?.passes || 1);
   const [busy, setBusy] = useState(false);
-
-  const patch = (key: number, change: Partial<Draft>) =>
-    setGuests((list) => list.map((g) => (g.key === key ? { ...g, ...change } : g)));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -35,82 +22,59 @@ export function InvitationForm({ invitation, groups, onClose }: { invitation: In
       phone,
       group,
       notes,
-      // Si la primera persona se deja en blanco, es quien da nombre a la invitacion.
-      guests: guests.map(({ key: _key, ...g }, i) => ({
-        ...g,
-        name: g.name.trim() || (i === 0 ? name : `Acompañante de ${name}`),
-      })),
+      passes,
+      status,
+      attending: status === 'confirmado' ? Math.min(attending, passes) : undefined,
     };
-    const ok = await act(() =>
-      invitation ? api('PUT', `/admin/invitations/${invitation.id}`, body) : api('POST', '/admin/invitations', body),
-    );
+    const ok = await act(() => (invitation ? call('PUT', `/invitations/${invitation.id}`, body) : call('POST', '/invitations', body)));
     setBusy(false);
     if (ok) onClose();
   };
 
   const remove = async () => {
     if (!confirm(`¿Borrar la invitación de ${invitation!.name}?`)) return;
-    if (await act(() => api('DELETE', `/admin/invitations/${invitation!.id}`))) onClose();
+    if (await act(() => call('DELETE', `/invitations/${invitation!.id}`))) onClose();
   };
 
   return (
     <Modal title={invitation ? 'Editar invitación' : 'Nueva invitación'} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Nombre de la invitación" hint="Persona o familia, como saldrá en el saludo">
+          <Field label="Nombre" hint="Persona o familia, como saldrá en el saludo">
             <input className="campo" value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} />
           </Field>
           <Field label="WhatsApp" hint="10 dígitos, o con + y lada de país">
             <input className="campo" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={40} />
           </Field>
+          <Field label="Pases" hint="Lugares en total, contando a quien invitas">
+            <input className="campo" type="number" min={1} max={30} value={passes} onChange={(e) => setPasses(Number(e.target.value))} required />
+          </Field>
           <Field label="Grupo">
-            <input className="campo" list="grupos" value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Familia de la novia…" maxLength={60} />
+            <input className="campo" list="grupos" value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Familia, amigos…" maxLength={60} />
             <datalist id="grupos">
               {groups.map((g) => (
                 <option key={g} value={g} />
               ))}
             </datalist>
           </Field>
-          <Field label="Notas privadas">
-            <input className="campo" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} />
+          <Field label="Confirmación">
+            <select className="campo" value={status} onChange={(e) => setStatus(e.target.value as Status)}>
+              {Object.entries(STATUS_LABEL).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
           </Field>
+          {status === 'confirmado' && (
+            <Field label="Cuántos asisten">
+              <input className="campo" type="number" min={1} max={passes} value={Math.min(attending, passes)} onChange={(e) => setAttending(Number(e.target.value))} required />
+            </Field>
+          )}
         </div>
-
-        <fieldset className="space-y-2">
-          <legend className="mb-2 font-medium">Lugares ({guests.length})</legend>
-          {guests.map((g, i) => (
-            <div key={g.key} className="grid grid-cols-[1fr_auto] gap-2 rounded-2xl bg-nube p-2 sm:grid-cols-[2fr_1fr_1.2fr_auto]">
-              <input
-                className="campo"
-                aria-label="Nombre"
-                value={g.name}
-                placeholder={i === 0 ? name || 'Nombre' : 'Acompañante (el invitado puede poner su nombre)'}
-                onChange={(e) => patch(g.key, { name: e.target.value })}
-                maxLength={120}
-              />
-              <button
-                type="button"
-                className="btn row-start-1 sm:order-last sm:row-auto"
-                aria-label="Quitar"
-                disabled={guests.length === 1}
-                onClick={() => setGuests((list) => list.filter((x) => x.key !== g.key))}
-              >
-                ✕
-              </button>
-              <select className="campo" aria-label="Estado" value={g.status} onChange={(e) => patch(g.key, { status: e.target.value as Status })}>
-                {Object.entries(STATUS_LABEL).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-              <input className="campo" aria-label="Alimentación" placeholder="Alergias, menú…" value={g.diet} onChange={(e) => patch(g.key, { diet: e.target.value })} maxLength={200} />
-            </div>
-          ))}
-          <button type="button" className="btn" disabled={guests.length >= 30} onClick={() => setGuests((list) => [...list, emptyGuest(true)])}>
-            + Agregar lugar
-          </button>
-        </fieldset>
+        <Field label="Notas privadas">
+          <input className="campo" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} />
+        </Field>
 
         <div className="flex justify-between gap-2">
           {invitation ? (

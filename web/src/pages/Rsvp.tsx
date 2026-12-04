@@ -1,45 +1,43 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
-import { api, type Rsvp as RsvpData, type RsvpGuest, type Status } from '../api';
+import { api, plural, type Rsvp as RsvpData } from '../api';
 import { Particles } from '../Particles';
 
-/** Pagina publica de cada invitacion. */
+/** Pagina publica de cada invitacion: solo si asiste y con cuantos acompanantes. */
 export function Rsvp() {
   const { token } = useParams();
+  const url = `/rsvp/${encodeURIComponent(token!)}`;
   const [data, setData] = useState<RsvpData | null>(null);
-  const [guests, setGuests] = useState<RsvpGuest[]>([]);
+  const [attending, setAttending] = useState<boolean | null>(null);
+  const [companions, setCompanions] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
 
   const load = (next: RsvpData) => {
     setData(next);
-    // El nombre generico de un acompanante se muestra como campo vacio.
-    setGuests(next.guests.map((g) => (g.companion && g.name.startsWith('Acompañante') ? { ...g, name: '' } : g)));
-    document.title = next.couple;
+    setAttending(next.status === 'pendiente' ? null : next.status === 'confirmado');
+    setCompanions(next.status === 'confirmado' ? next.attending - 1 : null);
+    document.title = next.event;
   };
 
   useEffect(() => {
-    api<RsvpData>('GET', `/rsvp/${encodeURIComponent(token!)}`).then(load, (err: Error) => setError(err.message));
-  }, [token]);
+    api<RsvpData>('GET', url).then(load, (err: Error) => setError(err.message));
+  }, [url]);
 
-  const patch = (id: number, change: Partial<RsvpGuest>) => {
-    setGuests((list) => list.map((g) => (g.id === id ? { ...g, ...change } : g)));
-    setDone(false);
-  };
+  if (!data) {
+    return <main className="grid min-h-dvh place-items-center p-6 text-center text-suave">{error || 'Cargando…'}</main>;
+  }
 
-  const complete = guests.every((g) => g.status !== 'pendiente');
+  const max = data.passes - 1;
+  const complete = attending === false || (attending === true && (max === 0 || companions !== null));
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      load(
-        await api<RsvpData>('POST', `/rsvp/${encodeURIComponent(token!)}`, {
-          guests: guests.map(({ id, status, name, diet }) => ({ id, status, name, diet })),
-        }),
-      );
+      load(await api<RsvpData>('POST', url, { attending, companions: attending ? (companions ?? 0) : 0 }));
       setDone(true);
     } catch (err) {
       setError((err as Error).message);
@@ -48,18 +46,13 @@ export function Rsvp() {
     }
   };
 
-  if (!data) {
-    return <main className="grid min-h-dvh place-items-center p-6 text-center text-suave">{error || 'Cargando…'}</main>;
-  }
-
-  const seats = data.guests.filter((g) => g.table);
-
   return (
     <main className="mx-auto min-h-dvh max-w-lg animate-aparecer px-4 py-12">
       <Particles />
       <header className="mb-10 text-center">
-        <p className="mb-3 text-suave">Nos casamos</p>
-        <h1 className="titulo">{data.couple}</h1>
+        {data.heading && <p className="mb-3 text-suave">{data.heading}</p>}
+        <h1 className="titulo">{data.event}</h1>
+        {data.hosts && <p className="mt-2 text-xl">{data.hosts}</p>}
         <p className="mt-5 text-lg first-letter:uppercase">{data.date}</p>
         <p className="text-suave">{[data.time, data.place].filter(Boolean).join(' · ')}</p>
         {data.mapUrl && (
@@ -69,75 +62,81 @@ export function Rsvp() {
         )}
       </header>
 
-      {seats.length > 0 && (
+      {data.table && (
         <section className="tarjeta mb-6 text-center shadow-lg">
-          <h2 className="mb-3 text-xl font-medium">Tu mesa</h2>
-          {seats.map((g) => (
-            <p key={g.id}>
-              {g.name}: <strong>{g.table}</strong>
-            </p>
-          ))}
+          <h2 className="text-suave">Tu mesa</h2>
+          <p className="text-2xl font-medium">{data.table}</p>
         </section>
       )}
 
       <form onSubmit={submit} className="tarjeta space-y-5 bg-white/90 backdrop-blur">
         <div>
           <h2 className="text-2xl font-medium">Hola, {data.name}</h2>
+          {data.message && <p className="mt-1 whitespace-pre-wrap">{data.message}</p>}
           <p className="text-suave">
             {data.closed
               ? 'Las confirmaciones ya cerraron. Si algo cambió, escríbenos directamente.'
-              : `Reservamos ${guests.length === 1 ? '1 lugar' : `${guests.length} lugares`} para ti.${data.deadline ? ` Confirma antes del ${data.deadline}.` : ''}`}
+              : `Reservamos ${plural(data.passes, 'lugar', 'lugares')} para ti.${data.deadline ? ` Confirma antes del ${data.deadline}.` : ''}`}
           </p>
         </div>
 
-        {guests.map((g) => (
-          <fieldset key={g.id} className="space-y-2 border-t border-linea pt-4" disabled={data.closed}>
-            {g.companion ? (
-              <input
-                className="campo"
-                aria-label="Nombre de tu acompañante"
-                placeholder="Nombre de tu acompañante"
-                value={g.name}
-                onChange={(e) => patch(g.id, { name: e.target.value })}
-                maxLength={120}
-              />
-            ) : (
-              <p className="font-medium">{g.name}</p>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              {(
-                [
-                  ['confirmado', 'Sí asistiré'],
-                  ['no_asiste', 'No podré'],
-                ] as [Status, string][]
-              ).map(([status, label]) => (
-                <button key={status} type="button" className="chip justify-center" aria-pressed={g.status === status} onClick={() => patch(g.id, { status })}>
-                  {label}
-                </button>
-              ))}
+        <fieldset className="space-y-4" disabled={data.closed}>
+          <legend className="mb-2 font-medium">¿Asistirás?</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                [true, 'Sí asistiré'],
+                [false, 'No podré'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={label}
+                type="button"
+                className="chip min-h-12 justify-center text-base"
+                aria-pressed={attending === value}
+                onClick={() => {
+                  setAttending(value);
+                  setDone(false);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {attending && max > 0 && (
+            <div className="animate-aparecer">
+              <p className="mb-2 font-medium" id="acompanantes">
+                ¿Cuántos acompañantes van contigo?
+              </p>
+              <div className="flex flex-wrap gap-2" role="group" aria-labelledby="acompanantes">
+                {Array.from({ length: max + 1 }, (_, n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className="chip min-h-12 min-w-12 justify-center text-base"
+                    aria-pressed={companions === n}
+                    onClick={() => {
+                      setCompanions(n);
+                      setDone(false);
+                    }}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
             </div>
-            {g.status === 'confirmado' && (
-              <input
-                className="campo"
-                aria-label="Alergias o preferencias de comida"
-                placeholder="Alergias o preferencias de comida (opcional)"
-                value={g.diet}
-                onChange={(e) => patch(g.id, { diet: e.target.value })}
-                maxLength={200}
-              />
-            )}
-          </fieldset>
-        ))}
+          )}
+        </fieldset>
 
         {error && <p role="alert" className="text-no">{error}</p>}
         {done && (
           <p role="status" className="rounded-2xl bg-si-fondo p-3 text-center text-si">
-            ¡Gracias! Guardamos tu respuesta{data.closed ? '' : '; puedes cambiarla antes de la fecha límite'}.
+            ¡Gracias! Guardamos tu respuesta; puedes cambiarla antes de la fecha límite.
           </p>
         )}
         {!data.closed && (
           <button className="btn btn-primario w-full" disabled={busy || !complete}>
-            {!complete ? 'Elige una respuesta por persona' : data.responded ? 'Actualizar respuesta' : 'Enviar confirmación'}
+            {data.responded ? 'Actualizar respuesta' : 'Enviar confirmación'}
           </button>
         )}
       </form>

@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useAdmin } from '../AdminLayout';
-import { api, STATUS_LABEL, type Invitation, type Status } from '../api';
-import { PageHeader, StatusButton } from '../ui';
+import { plural, STATUS_LABEL, type Invitation, type Status } from '../api';
+import { useEvent } from '../EventLayout';
+import { PageHeader, StatusButton, Stepper } from '../ui';
 import { ImportDialog } from './ImportDialog';
 import { InvitationForm } from './InvitationForm';
 
 const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 export function Guests() {
-  const { state, act } = useAdmin();
+  const { state, call, act } = useEvent();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [group, setGroup] = useState('');
@@ -24,8 +24,8 @@ export function Guests() {
   const visible = state.invitations.filter(
     (i) =>
       (!group || i.group === group) &&
-      (!filter || i.guests.some((g) => g.status === filter)) &&
-      (!query || plain([i.name, i.phone, i.group, ...i.guests.map((g) => g.name)].join(' ')).includes(query)),
+      (!filter || i.status === filter) &&
+      (!query || plain([i.name, i.phone, i.group, i.notes].join(' ')).includes(query)),
   );
 
   const copy = async (inv: Invitation) => {
@@ -34,18 +34,21 @@ export function Guests() {
     setTimeout(() => setCopied(null), 1500);
   };
 
-  const people = state.invitations.reduce((n, i) => n + i.guests.length, 0);
+  const answer = (inv: Invitation, status: Status, attending?: number) =>
+    act(() => call('PATCH', `/invitations/${inv.id}/answer`, { status, attending }));
+
+  const people = state.invitations.reduce((n, i) => n + i.passes, 0);
 
   return (
     <>
-      <PageHeader title="Invitados" subtitle={`${people} personas en ${state.invitations.length} invitaciones`}>
+      <PageHeader title="Invitados" subtitle={`${plural(people, 'lugar', 'lugares')} en ${plural(state.invitations.length, 'invitación', 'invitaciones')}`}>
         <button type="button" className="btn btn-primario" onClick={() => setEditing('nueva')}>
           + Agregar
         </button>
         <button type="button" className="btn" onClick={() => setImporting(true)}>
           Importar
         </button>
-        <a className="btn" href="/api/admin/export.xlsx">
+        <a className="btn" href={`/api/admin/events/${state.event.id}/export.xlsx`}>
           Exportar
         </a>
       </PageHeader>
@@ -81,11 +84,12 @@ export function Guests() {
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="truncate font-medium">{inv.name}</h2>
-                <p className="text-sm text-suave">
-                  {[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}
-                </p>
+                <p className="text-sm text-suave">{[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}</p>
                 <p className="text-xs text-suave">
-                  {inv.respondedAt ? 'Respondió en el link' : inv.openedAt ? 'Abrió el link' : inv.inviteSentAt ? 'Invitación enviada' : 'Sin enviar'}
+                  {[
+                    inv.respondedAt ? 'Respondió en el link' : inv.openedAt ? 'Abrió el link' : inv.inviteSentAt ? 'Invitación enviada' : 'Sin enviar',
+                    ...inv.seats.map((s) => `${tables.get(s.tableId)}${inv.seats.length > 1 ? ` (${s.count})` : ''}`),
+                  ].join(' · ')}
                 </p>
               </div>
               <div className="flex shrink-0 gap-1">
@@ -97,21 +101,20 @@ export function Guests() {
                 </button>
               </div>
             </div>
-            <ul className="mt-3 divide-y divide-linea">
-              {inv.guests.map((g) => (
-                <li key={g.id} className="flex items-center justify-between gap-2 py-1.5">
-                  <span className="min-w-0">
-                    <span className="block truncate">{g.name}</span>
-                    {(g.diet || g.tableId !== null) && (
-                      <span className="block truncate text-xs text-suave">
-                        {[g.tableId !== null && tables.get(g.tableId), g.diet].filter(Boolean).join(' · ')}
-                      </span>
-                    )}
-                  </span>
-                  <StatusButton status={g.status} onChange={(status) => act(() => api('PATCH', `/admin/guests/${g.id}`, { status }))} />
-                </li>
-              ))}
-            </ul>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-linea pt-3">
+              {inv.status === 'confirmado' && inv.passes > 1 ? (
+                <span className="flex items-center gap-2 text-sm">
+                  Asisten
+                  <Stepper label={`Cuántos asisten de ${inv.name}`} value={inv.attending} min={1} max={inv.passes} onChange={(n) => answer(inv, 'confirmado', n)} />
+                  de {inv.passes}
+                </span>
+              ) : (
+                <span className="text-sm text-suave">
+                  {plural(inv.passes, 'lugar', 'lugares')}
+                </span>
+              )}
+              <StatusButton status={inv.status} onChange={(status) => answer(inv, status)} />
+            </div>
             {inv.notes && <p className="mt-2 rounded-xl bg-nube p-2 text-sm text-suave">{inv.notes}</p>}
           </li>
         ))}

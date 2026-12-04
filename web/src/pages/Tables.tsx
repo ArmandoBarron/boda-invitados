@@ -1,62 +1,93 @@
 import { DndContext, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { useAdmin } from '../AdminLayout';
-import { api, type Guest, type Table } from '../api';
-import { PageHeader } from '../ui';
+import { headcount, plural, type Status, type Table } from '../api';
+import { useEvent } from '../EventLayout';
+import { PageHeader, Stepper } from '../ui';
 
-type Person = Guest & { family: string; invitationId: number };
+/** Parte de una invitacion que esta junta: en una mesa, o sin mesa (from = null). */
+interface Part {
+  key: string;
+  invitationId: number;
+  name: string;
+  from: number | null;
+  count: number;
+  status: Status;
+  split: boolean;
+}
 
 export function Tables() {
-  const { state, act } = useAdmin();
-  const [selected, setSelected] = useState<number[]>([]);
+  const { state, path, call, act } = useEvent();
+  const [selected, setSelected] = useState<string[]>([]);
+  /** Cuantos mover cuando hay una sola parte elegida (para separar). */
+  const [partial, setPartial] = useState<number | null>(null);
   const [withPending, setWithPending] = useState(false);
-  const [count, setCount] = useState(1);
+  const [adding, setAdding] = useState(1);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }),
   );
 
-  const people: Person[] = state.invitations.flatMap((i) => i.guests.map((g) => ({ ...g, family: i.name, invitationId: i.id })));
-  const unseated = people.filter((p) => p.tableId === null && (p.status === 'confirmado' || (withPending && p.status === 'pendiente')));
-  const families = new Map<number, Person[]>();
-  for (const p of unseated) families.set(p.invitationId, [...(families.get(p.invitationId) ?? []), p]);
-  const released = people.filter((p) => p.releasedFrom);
+  const parts: Part[] = state.invitations.flatMap((inv) => {
+    const free = headcount(inv) - inv.seats.reduce((n, s) => n + s.count, 0);
+    const places = [...inv.seats.map((s) => ({ from: s.tableId as number | null, count: s.count }))];
+    if (free > 0) places.push({ from: null, count: free });
+    return places.map((p) => ({
+      ...p,
+      key: `${inv.id}:${p.from ?? 'libre'}`,
+      invitationId: inv.id,
+      name: inv.name,
+      status: inv.status,
+      split: places.length > 1,
+    }));
+  });
+  const unseated = parts.filter((p) => p.from === null && (p.status === 'confirmado' || (withPending && p.status === 'pendiente')));
+  const chosen = parts.filter((p) => selected.includes(p.key));
+  const one = chosen.length === 1 ? chosen[0]! : null;
+  const moving = one ? Math.min(partial ?? one.count, one.count) : chosen.reduce((n, p) => n + p.count, 0);
+  const released = state.invitations.filter((i) => i.released);
   const capacity = state.tables.reduce((n, t) => n + t.capacity, 0);
-  const seated = people.filter((p) => p.tableId !== null).length;
+  const seated = parts.reduce((n, p) => n + (p.from === null ? 0 : p.count), 0);
 
-  const move = async (guestIds: number[], tableId: number | null) => {
-    if (!guestIds.length) return;
-    setSelected([]);
-    await act(() => api('POST', '/admin/seat', { guestIds, tableId }));
+  const choose = (keys: string[]) => {
+    setSelected(keys);
+    setPartial(null);
   };
+  const toggle = (key: string) => choose(selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key]);
 
-  const toggle = (id: number) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const move = async (list: Part[], to: number | null) => {
+    const single = list.length === 1 && one?.key === list[0]!.key;
+    const moves = list
+      .filter((p) => p.from !== to)
+      .map((p) => ({ invitationId: p.invitationId, from: p.from, to, count: single ? moving : p.count }));
+    if (!moves.length) return;
+    choose([]);
+    await act(() => call('POST', '/seat', { moves }));
+  };
 
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     if (!over) return;
-    const id = Number(active.id);
-    // Arrastrar a una persona seleccionada mueve toda la seleccion.
-    const ids = selected.includes(id) ? selected : [id];
-    const tableId = over.id === 'libre' ? null : Number(over.id);
-    if (ids.some((x) => people.find((p) => p.id === x)?.tableId !== tableId)) void move(ids, tableId);
+    // Arrastrar una ficha elegida mueve toda la seleccion.
+    const key = String(active.id);
+    const list = selected.includes(key) ? chosen : parts.filter((p) => p.key === key);
+    void move(list, over.id === 'libre' ? null : Number(over.id));
   };
 
-  const chip = (p: Person) => <PersonChip key={p.id} person={p} selected={selected.includes(p.id)} onToggle={toggle} />;
+  const chip = (p: Part) => <PartChip key={p.key} part={p} selected={selected.includes(p.key)} onToggle={toggle} />;
 
   return (
     <DndContext sensors={sensors} onDragEnd={onDragEnd}>
-      <PageHeader title="Mesas" subtitle={`${seated} sentados · ${capacity} lugares en ${state.tables.length} mesas`}>
+      <PageHeader title="Mesas" subtitle={`${seated} sentados · ${capacity} lugares en ${plural(state.tables.length, 'mesa', 'mesas')}`}>
         <label className="flex items-center gap-2 text-sm text-suave">
           Agregar
-          <input className="campo w-20" type="number" min={1} max={60} value={count} onChange={(e) => setCount(Number(e.target.value))} />
+          <input className="campo w-20" type="number" min={1} max={60} value={adding} onChange={(e) => setAdding(Number(e.target.value))} />
         </label>
         <button
           type="button"
           className="btn btn-primario"
-          onClick={() => act(() => api('POST', '/admin/tables', { count, capacity: state.settings.tableCapacity }))}
+          onClick={() => act(() => call('POST', '/tables', { count: adding, capacity: state.settings.tableCapacity }))}
         >
-          + Mesa{count > 1 ? 's' : ''}
+          + Mesa{adding > 1 ? 's' : ''}
         </button>
         <button type="button" className="btn" onClick={() => print()} disabled={!seated}>
           Imprimir
@@ -70,15 +101,11 @@ export function Tables() {
             : 'Mesas sin publicar: los invitados aún no las ven.'}
         </p>
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => act(() => api('PATCH', '/admin/settings', { tablesPublished: !state.settings.tablesPublished }))}
-          >
+          <button type="button" className="btn" onClick={() => act(() => call('PATCH', '/settings', { tablesPublished: !state.settings.tablesPublished }))}>
             {state.settings.tablesPublished ? 'Ocultar mesas' : 'Publicar mesas'}
           </button>
           {state.settings.tablesPublished && (
-            <Link className="btn btn-primario" to="/whatsapp?tipo=mesa">
+            <Link className="btn btn-primario" to={path('whatsapp?tipo=mesa')}>
               Avisar por WhatsApp
             </Link>
           )}
@@ -87,12 +114,12 @@ export function Tables() {
 
       {released.length > 0 && (
         <div role="status" className="no-imprimir mb-6 rounded-3xl bg-no-fondo p-4 text-sm text-no">
-          {released.map((p) => (
-            <p key={p.id}>
-              {p.name} ya no asiste y liberó su lugar en {p.releasedFrom}.
+          {released.map((i) => (
+            <p key={i.id}>
+              {i.name} cambió su respuesta y liberó lugares: {i.released}.
             </p>
           ))}
-          <button type="button" className="mt-2 cursor-pointer underline" onClick={() => act(() => api('POST', '/admin/released/dismiss'))}>
+          <button type="button" className="mt-2 cursor-pointer underline" onClick={() => act(() => call('POST', '/released/dismiss'))}>
             Enterado
           </button>
         </div>
@@ -100,25 +127,13 @@ export function Tables() {
 
       <div className="grid gap-6 lg:grid-cols-[18rem_1fr]">
         <DropZone id="libre" className="no-imprimir tarjeta self-start lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-auto">
-          <h2 className="font-medium">Sin mesa ({unseated.length})</h2>
+          <h2 className="font-medium">Sin mesa ({unseated.reduce((n, p) => n + p.count, 0)})</h2>
           <label className="my-2 flex items-center gap-2 text-sm text-suave">
             <input type="checkbox" checked={withPending} onChange={(e) => setWithPending(e.target.checked)} />
             Incluir pendientes
           </label>
-          <p className="mb-3 text-xs text-suave">Arrastra a una mesa, o toca a las personas y luego la mesa.</p>
-          {[...families].map(([invitationId, members]) => (
-            <div key={invitationId} className="mb-3">
-              <button
-                type="button"
-                className="mb-1 cursor-pointer text-xs text-suave underline-offset-2 hover:underline"
-                onClick={() => setSelected(members.map((m) => m.id))}
-              >
-                {members[0]!.family}
-                {members.length > 1 && ' · elegir todos'}
-              </button>
-              <div className="flex flex-wrap gap-1.5">{members.map(chip)}</div>
-            </div>
-          ))}
+          <p className="mb-3 text-xs text-suave">Cada ficha es un grupo que va junto. Arrástrala a una mesa, o tócala y luego toca la mesa.</p>
+          <div className="flex flex-wrap gap-1.5">{unseated.map(chip)}</div>
           {!unseated.length && <p className="text-sm text-suave">Todos tienen mesa.</p>}
         </DropZone>
 
@@ -127,9 +142,9 @@ export function Tables() {
             <TableCard
               key={table.id}
               table={table}
-              members={people.filter((p) => p.tableId === table.id)}
-              selected={selected.length}
-              onPlace={() => move(selected, table.id)}
+              members={parts.filter((p) => p.from === table.id)}
+              moving={chosen.some((p) => p.from !== table.id) ? moving : 0}
+              onPlace={() => move(chosen, table.id)}
               chip={chip}
             />
           ))}
@@ -137,13 +152,25 @@ export function Tables() {
         </div>
       </div>
 
-      {selected.length > 0 && (
-        <div className="no-imprimir fixed inset-x-4 bottom-20 z-10 mx-auto flex max-w-md items-center gap-3 rounded-full bg-tinta py-2 pr-2 pl-5 text-white shadow-xl md:bottom-6">
-          <span className="flex-1 text-sm">{selected.length} elegidos · toca una mesa</span>
-          <button type="button" className="btn text-tinta" onClick={() => move(selected, null)}>
-            Quitar de mesa
-          </button>
-          <button type="button" className="btn text-tinta" aria-label="Cancelar" onClick={() => setSelected([])}>
+      {chosen.length > 0 && (
+        <div className="no-imprimir fixed inset-x-3 bottom-20 z-10 mx-auto flex max-w-lg flex-wrap items-center gap-2 rounded-3xl bg-tinta p-3 pl-5 text-white shadow-xl md:bottom-6">
+          <div className="flex-1 text-sm">
+            {one && one.count > 1 ? (
+              <span className="flex flex-wrap items-center gap-2">
+                Mover
+                <Stepper label="Cuántos mover" value={moving} min={1} max={one.count} onChange={setPartial} />
+                de {one.count} · toca una mesa
+              </span>
+            ) : (
+              `${plural(moving, 'persona', 'personas')} · toca una mesa`
+            )}
+          </div>
+          {chosen.some((p) => p.from !== null) && (
+            <button type="button" className="btn text-tinta" onClick={() => move(chosen, null)}>
+              Quitar de mesa
+            </button>
+          )}
+          <button type="button" className="btn text-tinta" aria-label="Cancelar" onClick={() => choose([])}>
             ✕
           </button>
         </div>
@@ -161,8 +188,8 @@ function DropZone({ id, className, children }: { id: string | number; className:
   );
 }
 
-function PersonChip({ person, selected, onToggle }: { person: Person; selected: boolean; onToggle: (id: number) => void }) {
-  const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({ id: person.id });
+function PartChip({ part, selected, onToggle }: { part: Part; selected: boolean; onToggle: (key: string) => void }) {
+  const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({ id: part.key });
   return (
     <button
       ref={setNodeRef}
@@ -170,12 +197,14 @@ function PersonChip({ person, selected, onToggle }: { person: Person; selected: 
       {...attributes}
       {...listeners}
       aria-pressed={selected}
-      title={person.family}
-      onClick={() => onToggle(person.id)}
-      className={`chip max-w-full select-none ${selected ? '' : 'bg-white'} ${person.status === 'pendiente' ? 'border-dashed' : ''} ${isDragging ? 'relative z-30 shadow-xl' : ''}`}
+      title={part.split ? 'Grupo separado' : undefined}
+      onClick={() => onToggle(part.key)}
+      className={`chip max-w-full select-none ${selected ? '' : 'bg-white'} ${part.status === 'pendiente' ? 'border-dashed' : ''} ${isDragging ? 'relative z-30 shadow-xl' : ''}`}
       style={transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : undefined}
     >
-      <span className="truncate">{person.name}</span>
+      <span className="truncate">{part.name}</span>
+      <strong className="font-medium">×{part.count}</strong>
+      {part.split && <span aria-label="grupo separado">✂</span>}
     </button>
   );
 }
@@ -183,59 +212,59 @@ function PersonChip({ person, selected, onToggle }: { person: Person; selected: 
 function TableCard({
   table,
   members,
-  selected,
+  moving,
   onPlace,
   chip,
 }: {
   table: Table;
-  members: Person[];
-  selected: number;
+  members: Part[];
+  moving: number;
   onPlace: () => void;
-  chip: (p: Person) => ReactNode;
+  chip: (p: Part) => ReactNode;
 }) {
-  const { act } = useAdmin();
+  const { call, act } = useEvent();
+  const taken = members.reduce((n, p) => n + p.count, 0);
 
   const edit = () => {
     const name = prompt('Nombre de la mesa', table.name);
     if (!name) return;
     const capacity = Number(prompt('¿Cuántos lugares?', String(table.capacity)));
     if (!capacity) return;
-    void act(() => api('PUT', `/admin/tables/${table.id}`, { name, capacity }));
+    void act(() => call('PUT', `/tables/${table.id}`, { name, capacity }));
   };
 
   const remove = () => {
-    if (confirm(`¿Borrar ${table.name}? Sus invitados quedarán sin mesa.`)) void act(() => api('DELETE', `/admin/tables/${table.id}`));
+    if (confirm(`¿Borrar ${table.name}? Sus invitados quedarán sin mesa.`)) void act(() => call('DELETE', `/tables/${table.id}`));
   };
 
   const seats = Array.from({ length: table.capacity }, (_, i) => {
     const angle = (i / table.capacity) * 2 * Math.PI - Math.PI / 2;
-    return { x: 50 + 43 * Math.cos(angle), y: 50 + 43 * Math.sin(angle), taken: i < members.length };
+    return { x: 50 + 43 * Math.cos(angle), y: 50 + 43 * Math.sin(angle), taken: i < taken };
   });
 
   return (
     <DropZone id={table.id} className="tarjeta animate-aparecer transition hover:shadow-lg">
-      <svg viewBox="0 0 100 100" className="mx-auto w-36" role="img" aria-label={`${members.length} de ${table.capacity} lugares ocupados`}>
+      <svg viewBox="0 0 100 100" className="mx-auto w-36" role="img" aria-label={`${table.name}: ${taken} de ${table.capacity} lugares ocupados`}>
         <circle cx="50" cy="50" r="31" fill="var(--color-nube)" stroke="var(--color-linea)" />
         {seats.map((s, i) => (
           <circle key={i} cx={s.x} cy={s.y} r={Math.min(6, 110 / table.capacity)} fill={s.taken ? 'var(--color-acento)' : 'white'} stroke="var(--color-acento)" />
         ))}
         <text x="50" y="55" textAnchor="middle" fontSize="14" fill="var(--color-tinta)">
-          {members.length}/{table.capacity}
+          {taken}/{table.capacity}
         </text>
       </svg>
       <h2 className="mt-2 mb-2 text-center text-lg font-medium">{table.name}</h2>
       <div className="no-imprimir flex flex-wrap justify-center gap-1.5">{members.map(chip)}</div>
       <ul className="hidden text-center print:block">
         {members.map((m) => (
-          <li key={m.id}>
-            {m.name}
-            {m.diet && ` (${m.diet})`}
+          <li key={m.key}>
+            {m.name} ×{m.count}
           </li>
         ))}
       </ul>
-      {selected > 0 && (
+      {moving > 0 && (
         <button type="button" className="btn btn-primario mt-3 w-full" onClick={onPlace}>
-          Sentar aquí ({selected})
+          Sentar aquí ({moving})
         </button>
       )}
       <div className="no-imprimir mt-3 flex justify-center gap-4 text-xs text-suave">

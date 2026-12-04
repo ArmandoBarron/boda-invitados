@@ -1,30 +1,41 @@
 import { useCallback, useEffect, useState } from 'react';
-import { NavLink, Outlet, useOutletContext } from 'react-router-dom';
+import { Link, NavLink, Outlet, useOutletContext, useParams } from 'react-router-dom';
 import { api, ApiError, type State } from './api';
 import { Login } from './pages/Login';
 import { Particles } from './Particles';
 
-export interface Admin {
+export interface EventContext {
   state: State;
-  reload: () => Promise<void>;
+  /** Ruta de la web dentro del evento. */
+  path: (to?: string) => string;
+  /** Peticion a la API del evento. */
+  call: <T = unknown>(method: string, url: string, body?: unknown) => Promise<T>;
   /** Ejecuta un cambio, muestra el error si falla y recarga. Devuelve si salio bien. */
   act: (change: () => Promise<unknown>) => Promise<boolean>;
 }
 
-export const useAdmin = () => useOutletContext<Admin>();
+export const useEvent = () => useOutletContext<EventContext>();
 
 const LINKS = [
-  ['/', 'Resumen', '◎'],
-  ['/invitados', 'Invitados', '☺'],
-  ['/whatsapp', 'WhatsApp', '✉'],
-  ['/mesas', 'Mesas', '◯'],
-  ['/ajustes', 'Ajustes', '⚙'],
+  ['', 'Resumen', '◎'],
+  ['invitados', 'Invitados', '☺'],
+  ['whatsapp', 'WhatsApp', '✉'],
+  ['mesas', 'Mesas', '◯'],
+  ['ajustes', 'Ajustes', '⚙'],
+  ['equipo', 'Equipo', '☍'],
 ] as const;
 
-export function AdminLayout() {
+export function EventLayout() {
+  const { eventId } = useParams();
   const [state, setState] = useState<State | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [error, setError] = useState('');
+
+  const call = useCallback(
+    <T,>(method: string, url: string, body?: unknown) => api<T>(method, `/admin/events/${Number(eventId)}${url}`, body),
+    [eventId],
+  );
+  const path = useCallback((to = '') => `/e/${eventId}${to && `/${to}`}`, [eventId]);
 
   const fail = useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) setNeedsLogin(true);
@@ -33,12 +44,13 @@ export function AdminLayout() {
 
   const reload = useCallback(async () => {
     try {
-      setState(await api<State>('GET', '/admin/state'));
+      setState(await call<State>('GET', '/state'));
       setNeedsLogin(false);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setState(null);
       fail(err);
     }
-  }, [fail]);
+  }, [call, fail]);
 
   const act = useCallback(
     async (change: () => Promise<unknown>) => {
@@ -71,31 +83,43 @@ export function AdminLayout() {
   }, [reload]);
 
   useEffect(() => {
-    if (state) document.title = state.settings.couple || 'Nuestra boda';
+    if (state) document.title = state.event.name;
   }, [state]);
 
   if (needsLogin) return <Login onDone={reload} />;
-  if (!state) return <p className="p-10 text-center text-suave">{error || 'Cargando…'}</p>;
+  if (!state || state.event.id !== Number(eventId)) {
+    return (
+      <p className="p-10 text-center text-suave">
+        {error || 'Cargando…'}{' '}
+        {error && (
+          <Link to="/" className="underline">
+            Mis eventos
+          </Link>
+        )}
+      </p>
+    );
+  }
 
-  const logout = async () => {
-    await api('POST', '/auth/logout');
-    setState(null);
-    setNeedsLogin(true);
-  };
+  const links = LINKS.filter(([to]) => to !== 'equipo' || state.event.role === 'dueno');
 
   return (
     <>
       <Particles density={0.25} />
       <nav className="no-imprimir fixed inset-x-0 bottom-0 z-20 border-t border-linea bg-white/85 backdrop-blur-md md:top-0 md:bottom-auto md:border-t-0 md:border-b">
-        <div className="mx-auto flex max-w-6xl items-center justify-around gap-1 px-2 py-2 md:justify-start md:px-6">
-          <span className="mr-auto hidden truncate font-medium md:block">{state.settings.couple}</span>
-          {LINKS.map(([to, label, icon]) => (
+        <div className="mx-auto flex max-w-6xl items-center justify-around gap-1 px-1 py-2 md:justify-start md:px-6">
+          <Link to="/" className="mr-auto hidden min-w-0 items-center gap-2 font-medium md:flex" title="Mis eventos">
+            <span aria-hidden className="text-suave">
+              ←
+            </span>
+            <span className="truncate">{state.event.name}</span>
+          </Link>
+          {links.map(([to, label, icon]) => (
             <NavLink
               key={to}
-              to={to}
+              to={path(to)}
               end
               className={({ isActive }) =>
-                `flex flex-col items-center rounded-full px-2 py-1 text-xs transition md:flex-row md:px-4 md:py-2 md:text-sm ${
+                `flex flex-col items-center rounded-full px-1.5 py-1 text-[0.7rem] transition md:flex-row md:px-4 md:py-2 md:text-sm ${
                   isActive ? 'bg-tinta text-white' : 'text-suave hover:bg-nube'
                 }`
               }
@@ -106,16 +130,13 @@ export function AdminLayout() {
               {label}
             </NavLink>
           ))}
-          <button type="button" className="ml-3 hidden cursor-pointer text-sm text-suave hover:text-tinta md:block" onClick={logout}>
-            Salir
-          </button>
         </div>
       </nav>
-      <main className="mx-auto max-w-6xl animate-aparecer px-4 pt-8 pb-28 md:px-6 md:pt-24 md:pb-16">
-        <Outlet context={{ state, reload, act } satisfies Admin} />
-        <button type="button" className="no-imprimir mt-10 cursor-pointer text-sm text-suave underline md:hidden" onClick={logout}>
-          Cerrar sesión
-        </button>
+      <main className="mx-auto max-w-6xl animate-aparecer px-4 pt-6 pb-28 md:px-6 md:pt-24 md:pb-16">
+        <Link to="/" className="no-imprimir mb-4 block text-sm text-suave md:hidden">
+          ← Mis eventos · {state.event.name}
+        </Link>
+        <Outlet context={{ state, path, call, act } satisfies EventContext} />
       </main>
       {error && (
         <div role="alert" className="fixed inset-x-4 bottom-20 z-30 mx-auto flex max-w-lg items-center gap-3 rounded-2xl bg-tinta p-4 text-white shadow-xl md:bottom-6">
