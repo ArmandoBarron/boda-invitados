@@ -1,0 +1,136 @@
+@import 'tailwindcss';
+
+/* Estilo antigravity.google: blanco, tinta casi negra, lineas finas, pildoras.
+   Para usar el color de la boda cambia --color-acento. */
+@theme {
+  --font-sans: 'Google Sans Flex Variable', 'Google Sans', system-ui, sans-serif;
+  --color-tinta: #121317;
+  --color-suave: #5f6368;
+  --color-linea: #e6e8ee;
+  --color-nube: #f6f7fa;
+  --color-acento: #3279f9;
+  --color-si: #157f45;
+  --color-si-fondo: #e5f5ec;
+  --color-no: #b3261e;
+  --color-no-fondo: #fceceb;
+  --color-espera: #8a5a00;
+  --color-espera-fondo: #fff3d6;
+  --animate-aparecer: aparecer 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  @keyframes aparecer {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+body {
+  @apply bg-white font-sans text-tinta antialiased;
+}
+
+@utility titulo {
+  font-size: clamp(2rem, 5vw, 3.25rem);
+  line-height: 1.05;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-linea);
+  background: white;
+  font-weight: 500;
+  font-size: 0.925rem;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 0.15s,
+    background-color 0.15s,
+    opacity 0.15s;
+  &:hover {
+    background: var(--color-nube);
+  }
+  &:active {
+    transform: scale(0.97);
+  }
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+
+@utility btn-primario {
+  background: var(--color-tinta);
+  border-color: var(--color-tinta);
+  color: white;
+  &:hover {
+    background: #2c2e34;
+  }
+}
+
+@utility chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-linea);
+  font-size: 0.875rem;
+  cursor: pointer;
+  &[aria-pressed='true'] {
+    background: var(--color-tinta);
+    border-color: var(--color-tinta);
+    color: white;
+  }
+}
+
+@utility tarjeta {
+  border: 1px solid var(--color-linea);
+  border-radius: 1.5rem;
+  background: white;
+  padding: 1.25rem;
+}
+
+@utility campo {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--color-linea);
+  border-radius: 0.9rem;
+  background: white;
+  font-size: 1rem;
+  &:focus {
+    outline: 2px solid var(--color-acento);
+    outline-offset: -1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@media print {
+  .no-imprimir {
+    display: none !important;
+  }
+  .tarjeta {
+    break-inside: avoid;
+  }
+}

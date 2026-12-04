@@ -1,0 +1,67 @@
+name: Validar y desplegar
+
+# Publicar = git push origin main:produccion
+# Repo publico con runner propio: NUNCA agregar aqui (ni en otro workflow) disparadores
+# pull_request/pull_request_target para trabajos que corran en el servidor.
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [produccion]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-produccion
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validaciones
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Servidor
+        working-directory: server
+        run: npm ci && npm run lint && npm test
+      - name: Web
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Docker
+        run: docker build -t boda-invitados:ci .
+
+  deploy:
+    name: Desplegar en el servidor
+    needs: validate
+    runs-on: [self-hosted, boda]
+    environment: produccion
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir y levantar
+        # Por entorno y no por .env, para que simbolos como $ o # en las contrasenas no se malinterpreten.
+        env:
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          COOKIE_SECURE: "true"
+          DATA_PATH: ${{ vars.DATA_PATH }}
+          HOST_PORT: ${{ vars.HOST_PORT }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          ADMIN2_EMAIL: ${{ secrets.ADMIN2_EMAIL }}
+          ADMIN2_PASSWORD: ${{ secrets.ADMIN2_PASSWORD }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+        run: |
+          PROFILE=""
+          if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then PROFILE="--profile tunnel"; fi
+          docker compose $PROFILE up -d --build --remove-orphans
+      - name: Esperar a que la app este sana
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)" 2>/dev/null || echo starting)
+            if [ "$status" = "healthy" ]; then exit 0; fi
+            sleep 3
+          done
+          docker compose logs --tail=80 app
+          exit 1
