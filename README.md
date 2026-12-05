@@ -12,9 +12,9 @@ Lista de invitados por evento, confirmaciones por WhatsApp (con página personal
 
 1. **Mis eventos**: crea un evento o entra a uno.
 2. **Ajustes**: nombre, anfitriones, fecha, lugar, fecha límite y lo que dice la página de confirmación.
-3. **Invitados**: cada invitación es un grupo con sus pases. Impórtalos de Excel (.xlsx) o CSV: una fila por invitación con una columna de pases, o una fila por persona con una columna "Familia".
+3. **Invitados**: cada invitación es un grupo con sus pases. Impórtalos de Excel (.xlsx) o CSV: una fila por invitación con una columna de pases, o una fila por persona con una columna "Familia". La vista **Tabla** funciona como una hoja de cálculo: ordena con los encabezados, edita nombre, teléfono, grupo, pases, estado, asistentes y mesa directo en la fila, y marca varias casillas para cambiar su estado o grupo, o borrarlas, de una vez. En el celular cada fila es una tarjeta compacta y los filtros se pliegan en un botón.
 4. **WhatsApp**: edita los textos con variables (`{nombre}`, `{pases}`, `{link}`…). "Abrir en WhatsApp" abre el chat con el mensaje listo; tú das Enviar.
-5. **Mesas**: cada ficha es un grupo que se mueve junto; para separarlo, tócala y elige cuántos mover. Al terminar, **Publicar mesas** y avisa por WhatsApp.
+5. **Mesas**: cada ficha es un grupo que se mueve junto; para separarlo, tócala y elige cuántos mover. En la vista **Plano** arrastra cada mesa desde su asa (⠿) para acomodarla como en el salón; "Ordenar en cuadrícula" la regresa al orden automático. Al terminar, **Publicar mesas** y avisa por WhatsApp.
 6. **Equipo**: genera un link de un solo uso para que otra persona se registre y administre el evento.
 
 La cuenta de `.env` es la primera; las demás solo se crean con esos links.

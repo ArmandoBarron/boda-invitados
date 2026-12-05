@@ -61,6 +61,8 @@ export const SCHEMA = `
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     capacity INTEGER NOT NULL,
+    pos_x REAL,
+    pos_y REAL,
     UNIQUE (event_id, name)
   );
   -- Cuantas personas de una invitacion van en cada mesa (varias filas = grupo separado).

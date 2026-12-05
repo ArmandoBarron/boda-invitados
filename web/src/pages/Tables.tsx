@@ -1,9 +1,24 @@
 import { DndContext, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { headcount, plural, type Status, type Table } from '../api';
 import { useEvent } from '../EventLayout';
 import { PageHeader, Stepper } from '../ui';
+import { useView } from '../useView';
+
+const VIEWS = ['rejilla', 'plano'] as const;
+const VIEW_LABEL = { rejilla: 'Rejilla', plano: 'Plano' } as const;
+
+/** Mesas por fila cuando todavia no se acomodan a mano. */
+const COLUMNS = 3;
+const CARD_ROWS_REM = 24;
+const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
+/** Donde va cada mesa en el plano: la guardada, o su lugar en una cuadricula. */
+function position(table: Table, index: number, total: number) {
+  if (table.posX !== null && table.posY !== null) return { x: table.posX, y: table.posY };
+  return { x: ((index % COLUMNS) + 0.5) / Math.min(COLUMNS, total), y: (Math.floor(index / COLUMNS) + 0.5) / Math.ceil(total / COLUMNS) };
+}
 
 /** Parte de una invitacion que esta junta: en una mesa, o sin mesa (from = null). */
 interface Part {
@@ -23,6 +38,8 @@ export function Tables() {
   const [partial, setPartial] = useState<number | null>(null);
   const [withPending, setWithPending] = useState(false);
   const [adding, setAdding] = useState(1);
+  const [view, setView] = useView('boda:vista-mesas', VIEWS, () => 'rejilla');
+  const canvas = useRef<HTMLDivElement>(null);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }),
@@ -65,7 +82,32 @@ export function Tables() {
     await act(() => call('POST', '/seat', { moves }));
   };
 
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
+  /** Guarda posiciones del plano (null las devuelve a la cuadricula), de 100 en 100 que es lo que acepta el servidor. */
+  const saveLayout = (positions: { id: number; x: number | null; y: number | null }[]) =>
+    act(async () => {
+      for (let i = 0; i < positions.length; i += 100) await call('POST', '/tables/layout', { positions: positions.slice(i, i + 100) });
+    });
+
+  const dropTable = (tableId: number, dx: number, dy: number) => {
+    const rect = canvas.current?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return;
+    const total = state.tables.length;
+    // Al acomodar la primera a mano se fijan tambien las demas, para que no se muevan solas.
+    const positions = state.tables.flatMap((table, index) => {
+      const p = position(table, index, total);
+      if (table.id === tableId) {
+        return [{ id: table.id, x: clamp(p.x + dx / rect.width, 0.08, 0.92), y: clamp(p.y + dy / rect.height, 0.06, 0.94) }];
+      }
+      return table.posX === null || table.posY === null ? [{ id: table.id, x: p.x, y: p.y }] : [];
+    });
+    void saveLayout(positions);
+  };
+
+  const onDragEnd = ({ active, over, delta }: DragEndEvent) => {
+    if (String(active.id).startsWith('mesa:')) {
+      dropTable(Number(String(active.id).slice(5)), delta.x, delta.y);
+      return;
+    }
     if (!over) return;
     // Arrastrar una ficha elegida mueve toda la seleccion.
     const key = String(active.id);
@@ -89,6 +131,23 @@ export function Tables() {
         >
           + Mesa{adding > 1 ? 's' : ''}
         </button>
+        <div role="group" aria-label="Vista" className="flex gap-1">
+          {VIEWS.map((v) => (
+            <button key={v} type="button" className="chip min-h-11" aria-pressed={view === v} onClick={() => setView(v)}>
+              {VIEW_LABEL[v]}
+            </button>
+          ))}
+        </div>
+        {view === 'plano' && (
+          <button
+            type="button"
+            className="btn"
+            disabled={state.tables.every((t) => t.posX === null)}
+            onClick={() => saveLayout(state.tables.map((t) => ({ id: t.id, x: null, y: null })))}
+          >
+            Ordenar en cuadrícula
+          </button>
+        )}
         <button type="button" className="btn" onClick={() => print()} disabled={!seated}>
           Imprimir
         </button>
@@ -137,19 +196,38 @@ export function Tables() {
           {!unseated.length && <p className="text-sm text-suave">Todos tienen mesa.</p>}
         </DropZone>
 
-        <div className="grid content-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {state.tables.map((table) => (
-            <TableCard
-              key={table.id}
-              table={table}
-              members={parts.filter((p) => p.from === table.id)}
-              moving={chosen.some((p) => p.from !== table.id) ? moving : 0}
-              onPlace={() => move(chosen, table.id)}
-              chip={chip}
-            />
-          ))}
-          {!state.tables.length && <p className="text-suave">Agrega tus mesas para empezar a acomodar.</p>}
-        </div>
+        {view === 'plano' && state.tables.length > 0 ? (
+          // En pantallas chicas el plano conserva su tamano y se recorre con el dedo dentro de su marco.
+          <div className="min-w-0 overflow-x-auto rounded-3xl border border-dashed border-linea bg-nube/50">
+            <div ref={canvas} className="relative min-w-176" style={{ height: `${CARD_ROWS_REM * Math.ceil(state.tables.length / COLUMNS)}rem` }}>
+              {state.tables.map((table, index) => (
+                <TableCard
+                  key={table.id}
+                  table={table}
+                  plano={position(table, index, state.tables.length)}
+                  members={parts.filter((p) => p.from === table.id)}
+                  moving={chosen.some((p) => p.from !== table.id) ? moving : 0}
+                  onPlace={() => move(chosen, table.id)}
+                  chip={chip}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="grid content-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {state.tables.map((table) => (
+              <TableCard
+                key={table.id}
+                table={table}
+                members={parts.filter((p) => p.from === table.id)}
+                moving={chosen.some((p) => p.from !== table.id) ? moving : 0}
+                onPlace={() => move(chosen, table.id)}
+                chip={chip}
+              />
+            ))}
+            {!state.tables.length && <p className="text-suave">Agrega tus mesas para empezar a acomodar.</p>}
+          </div>
+        )}
       </div>
 
       {chosen.length > 0 && (
@@ -211,12 +289,15 @@ function PartChip({ part, selected, onToggle }: { part: Part; selected: boolean;
 
 function TableCard({
   table,
+  plano,
   members,
   moving,
   onPlace,
   chip,
 }: {
   table: Table;
+  /** Posicion (0 a 1) cuando se muestra en el plano; sin ella va en la rejilla. */
+  plano?: { x: number; y: number };
   members: Part[];
   moving: number;
   onPlace: () => void;
@@ -224,6 +305,20 @@ function TableCard({
 }) {
   const { call, act } = useEvent();
   const taken = members.reduce((n, p) => n + p.count, 0);
+  // La mesa recibe fichas (droppable) y, en el plano, se arrastra desde su asa (draggable).
+  const drop = useDroppable({ id: table.id });
+  const drag = useDraggable({ id: `mesa:${table.id}`, disabled: !plano });
+  const ref = (node: HTMLElement | null) => {
+    drop.setNodeRef(node);
+    drag.setNodeRef(node);
+  };
+  const style = plano
+    ? {
+        left: `${plano.x * 100}%`,
+        top: `${plano.y * 100}%`,
+        transform: `translate(-50%, -50%) translate(${drag.transform?.x ?? 0}px, ${drag.transform?.y ?? 0}px)`,
+      }
+    : undefined;
 
   const edit = () => {
     const name = prompt('Nombre de la mesa', table.name);
@@ -243,8 +338,24 @@ function TableCard({
   });
 
   return (
-    <DropZone id={table.id} className="tarjeta animate-aparecer transition hover:shadow-lg">
-      <svg viewBox="0 0 100 100" className="mx-auto w-36" role="img" aria-label={`${table.name}: ${taken} de ${table.capacity} lugares ocupados`}>
+    <section
+      ref={ref}
+      style={style}
+      className={`tarjeta transition hover:shadow-lg ${plano ? 'absolute w-56 bg-white' : 'animate-aparecer'} ${drag.isDragging ? 'z-30 shadow-xl' : ''} ${drop.isOver ? 'ring-2 ring-acento' : ''}`}
+    >
+      {plano && (
+        <button
+          type="button"
+          {...drag.attributes}
+          {...drag.listeners}
+          aria-label={`Mover ${table.name} en el plano`}
+          title="Arrastra para acomodar la mesa"
+          className="no-imprimir absolute top-1 right-1 grid size-11 cursor-grab touch-none place-items-center rounded-full text-lg text-suave hover:bg-nube active:cursor-grabbing"
+        >
+          ⠿
+        </button>
+      )}
+      <svg viewBox="0 0 100 100" className={`mx-auto ${plano ? 'w-28' : 'w-36'}`} role="img" aria-label={`${table.name}: ${taken} de ${table.capacity} lugares ocupados`}>
         <circle cx="50" cy="50" r="31" fill="var(--color-nube)" stroke="var(--color-linea)" />
         {seats.map((s, i) => (
           <circle key={i} cx={s.x} cy={s.y} r={Math.min(6, 110 / table.capacity)} fill={s.taken ? 'var(--color-acento)' : 'white'} stroke="var(--color-acento)" />
@@ -275,6 +386,6 @@ function TableCard({
           Borrar
         </button>
       </div>
-    </DropZone>
+    </section>
   );
 }

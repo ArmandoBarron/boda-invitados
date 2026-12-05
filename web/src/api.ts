@@ -29,6 +29,9 @@ export interface Table {
   id: number;
   name: string;
   capacity: number;
+  /** Posicion en el plano (0 a 1); null mientras no se acomode a mano. */
+  posX: number | null;
+  posY: number | null;
 }
 
 export interface Settings {
@@ -122,7 +125,10 @@ export const STATUS_LABEL: Record<Status, string> = {
 export const headcount = (i: Pick<Invitation, 'status' | 'attending' | 'passes'>) =>
   i.status === 'confirmado' ? i.attending : i.status === 'pendiente' ? i.passes : 0;
 
-export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** Minusculas y sin acentos, para buscar y ordenar. */
+export const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+export const plural =(n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export const waUrl = (number: string, text: string) => `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
 

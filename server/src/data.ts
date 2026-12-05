@@ -34,6 +34,9 @@ export interface Table {
   id: number;
   name: string;
   capacity: number;
+  /** Posicion en el plano, de 0 a 1; null mientras la mesa no se haya acomodado. */
+  posX: number | null;
+  posY: number | null;
 }
 
 export interface InvitationInput {
@@ -82,11 +85,13 @@ export function requireInvitation(db: Db, eventId: number, id: number): Invitati
 export const invitationByToken = (db: Db, token: string) =>
   withSeats(db, one<Invitation>(db, `SELECT ${COLUMNS} FROM invitations WHERE token = ?`, token));
 
+const TABLE_COLUMNS = 'id, name, capacity, pos_x AS posX, pos_y AS posY';
+
 export const listTables = (db: Db, eventId: number) =>
-  all<Table>(db, 'SELECT id, name, capacity FROM tables WHERE event_id = ? ORDER BY id', eventId);
+  all<Table>(db, `SELECT ${TABLE_COLUMNS} FROM tables WHERE event_id = ? ORDER BY id`, eventId);
 
 export function requireTable(db: Db, eventId: number, id: number): Table {
-  const table = one<Table>(db, 'SELECT id, name, capacity FROM tables WHERE id = ? AND event_id = ?', id, eventId);
+  const table = one<Table>(db, `SELECT ${TABLE_COLUMNS} FROM tables WHERE id = ? AND event_id = ?`, id, eventId);
   if (!table) throw new HttpError(404, 'La mesa no existe');
   return table;
 }

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCHEMA, type Db } from './db.js';
 
-const VERSION = 2;
+const VERSION = 3;
 
 type Row = Record<string, any>;
 
@@ -27,6 +27,7 @@ export function migrate(db: Db, dataDir: string): void {
   db.exec('BEGIN IMMEDIATE');
   try {
     if (isV1) fromV1(db);
+    else if (version === 2) toV3(db);
     else db.exec(SCHEMA);
     db.exec(`PRAGMA user_version = ${VERSION}`);
     db.exec('COMMIT');
@@ -34,6 +35,13 @@ export function migrate(db: Db, dataDir: string): void {
     db.exec('ROLLBACK');
     throw err;
   }
+}
+
+/** v3: posicion de cada mesa en el plano (nula hasta que se acomoda). */
+function toV3(db: Db): void {
+  const columns = rows(db, 'PRAGMA table_info(tables)').map((c) => c.name);
+  if (!columns.includes('pos_x')) db.exec('ALTER TABLE tables ADD COLUMN pos_x REAL');
+  if (!columns.includes('pos_y')) db.exec('ALTER TABLE tables ADD COLUMN pos_y REAL');
 }
 
 function fromV1(db: Db): void {

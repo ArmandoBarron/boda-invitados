@@ -242,6 +242,67 @@ describe('mesas y mensajes', () => {
     expect((await rsvp(inv.token)).body.table).toBe('Mesa 1');
     expect((await admin('GET', '/messages?type=mesa')).body[0].text).toContain('Mesa 1');
   });
+
+  it('guarda la posicion de las mesas en el plano y rechaza las de otro evento', async () => {
+    await admin('POST', '/tables', { count: 2, capacity: 8 });
+    const [a, b] = (await state()).tables;
+    expect([a.posX, a.posY]).toEqual([null, null]);
+
+    expect((await admin('POST', '/tables/layout', { positions: [{ id: a.id, x: 0.25, y: 0.5 }, { id: b.id, x: 1, y: 0 }] })).code).toBe(200);
+    expect((await state()).tables).toMatchObject([{ posX: 0.25, posY: 0.5 }, { posX: 1, posY: 0 }]);
+
+    await admin('POST', '/tables/layout', { positions: [{ id: a.id, x: null, y: null }] });
+    expect((await state()).tables[0]).toMatchObject({ posX: null, posY: null });
+
+    expect((await admin('POST', '/tables/layout', { positions: [{ id: a.id, x: 1.5, y: 0 }] })).code).toBe(400);
+    const other = `/api/admin/events/${(await call('POST', '/api/admin/events', { name: 'Otra' })).body.id}`;
+    expect((await call('POST', `${other}/tables/layout`, { positions: [{ id: a.id, x: 0.1, y: 0.1 }] })).code).toBe(404);
+    expect((await state()).tables[0]).toMatchObject({ posX: null });
+  });
+});
+
+describe('acciones en lote sobre invitaciones', () => {
+  it('cambia estado y grupo de varias, y las borra', async () => {
+    const [ana, luis, eva] = [await invite('Ana', 2), await invite('Luis', 1), await invite('Eva', 3)];
+    const ids = [ana.id, luis.id];
+
+    expect((await admin('POST', '/invitations/bulk', { action: 'answer', ids, status: 'confirmado' })).code).toBe(200);
+    expect((await state()).invitations.map((i: any) => [i.name, i.status, i.attending])).toEqual([
+      ['Ana', 'confirmado', 2],
+      ['Eva', 'pendiente', 0],
+      ['Luis', 'confirmado', 1],
+    ]);
+
+    await admin('POST', '/invitations/bulk', { action: 'group', ids, group: ' Amigos ' });
+    expect((await state()).invitations.map((i: any) => i.group)).toEqual(['Amigos', '', 'Amigos']);
+
+    await admin('POST', '/invitations/bulk', { action: 'delete', ids: [ana.id, eva.id] });
+    expect((await state()).invitations.map((i: any) => i.name)).toEqual(['Luis']);
+  });
+
+  it('libera lugares si se marca como no asiste y no toca nada si una no existe', async () => {
+    const ana = await invite('Ana', 2);
+    await admin('POST', '/tables', { capacity: 5 });
+    const table = (await state()).tables[0];
+    await move(ana.id, 2, null, table.id);
+
+    await admin('POST', '/invitations/bulk', { action: 'answer', ids: [ana.id], status: 'no_asiste' });
+    expect((await state()).invitations[0]).toMatchObject({ seats: [], released: '2 en Mesa 1' });
+
+    const res = await admin('POST', '/invitations/bulk', { action: 'delete', ids: [ana.id, 9999] });
+    expect(res.code).toBe(404);
+    expect((await state()).invitations).toHaveLength(1);
+  });
+
+  it('valida la entrada y no llega a invitaciones de otro evento', async () => {
+    const ana = await invite('Ana');
+    expect((await admin('POST', '/invitations/bulk', { action: 'delete', ids: [] })).code).toBe(400);
+    expect((await admin('POST', '/invitations/bulk', { action: 'explotar', ids: [ana.id] })).code).toBe(400);
+    expect((await admin('POST', '/invitations/bulk', { action: 'answer', ids: [ana.id], status: 'quizas' })).code).toBe(400);
+    const other = `/api/admin/events/${(await call('POST', '/api/admin/events', { name: 'Otra' })).body.id}`;
+    expect((await call('POST', `${other}/invitations/bulk`, { action: 'delete', ids: [ana.id] })).code).toBe(404);
+    expect((await state()).invitations).toHaveLength(1);
+  });
 });
 
 describe('migracion desde la v1', () => {
@@ -285,6 +346,28 @@ describe('migracion desde la v1', () => {
     // Volver a abrir no migra otra vez.
     const again = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
     expect(again.db.prepare('SELECT COUNT(*) AS n FROM events').get()!.n).toBe(1);
+    await again.app.close();
+  });
+});
+
+describe('migracion de la v2 a la v3', () => {
+  it('agrega la posicion de las mesas sin perder datos', async () => {
+    const old = join(dir, 'v2');
+    mkdirSync(old);
+    const first = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
+    first.db.exec(`
+      INSERT INTO events (id, name, created_at) VALUES (1, 'Mi boda', 1);
+      INSERT INTO tables (id, event_id, name, capacity) VALUES (4, 1, 'Mesa 1', 8);
+      ALTER TABLE tables DROP COLUMN pos_x;
+      ALTER TABLE tables DROP COLUMN pos_y;
+      PRAGMA user_version = 2;
+    `);
+    await first.app.close();
+
+    const again = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
+    const rows = again.db.prepare('SELECT id, name, capacity, pos_x, pos_y FROM tables').all().map((r) => ({ ...r }));
+    expect(rows).toEqual([{ id: 4, name: 'Mesa 1', capacity: 8, pos_x: null, pos_y: null }]);
+    expect(again.db.prepare('PRAGMA user_version').get()!.user_version).toBe(3);
     await again.app.close();
   });
 });

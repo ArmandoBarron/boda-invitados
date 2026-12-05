@@ -203,6 +203,29 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
     return { ok: true };
   });
 
+  // Misma accion para varias invitaciones a la vez (la tabla de invitados).
+  app.post('/invitations/bulk', async (req) => {
+    const event = eventId(req);
+    const ids = z.array(z.number().int()).min(1).max(200);
+    const body = z
+      .discriminatedUnion('action', [
+        z.object({ action: z.literal('answer'), ids, status }),
+        z.object({ action: z.literal('group'), ids, group: z.string().trim().max(60) }),
+        z.object({ action: z.literal('delete'), ids }),
+      ])
+      .parse(req.body);
+    tx(db, () => {
+      // Todo o nada: si alguna no existe (o es de otro evento) no se toca ninguna.
+      const invitations = [...new Set(body.ids)].map((invitationId) => requireInvitation(db, event, invitationId));
+      for (const invitation of invitations) {
+        if (body.action === 'answer') setAnswer(db, invitation.id, body.status);
+        else if (body.action === 'group') run(db, 'UPDATE invitations SET grp = ? WHERE id = ?', body.group, invitation.id);
+        else run(db, 'DELETE FROM invitations WHERE id = ?', invitation.id);
+      }
+    });
+    return { ok: true };
+  });
+
   app.post('/invitations/:id/sent', async (req) => {
     const body = z.object({ type: z.enum(MESSAGE_TYPES), sent: z.boolean() }).parse(req.body);
     const invitation = requireInvitation(db, eventId(req), param(req, 'id'));
@@ -241,6 +264,22 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
 
   app.delete('/tables/:id', async (req) => {
     run(db, 'DELETE FROM tables WHERE id = ? AND event_id = ?', param(req, 'id'), eventId(req));
+    return { ok: true };
+  });
+
+  // Posicion de las mesas en el plano; null las devuelve al acomodo automatico.
+  app.post('/tables/layout', async (req) => {
+    const event = eventId(req);
+    const coordinate = z.number().min(0).max(1).nullable();
+    const body = z
+      .object({ positions: z.array(z.object({ id: z.number().int(), x: coordinate, y: coordinate })).min(1).max(100) })
+      .parse(req.body);
+    tx(db, () => {
+      for (const p of body.positions) {
+        const table = requireTable(db, event, p.id);
+        run(db, 'UPDATE tables SET pos_x = ?, pos_y = ? WHERE id = ?', p.x, p.y, table.id);
+      }
+    });
     return { ok: true };
   });
 
