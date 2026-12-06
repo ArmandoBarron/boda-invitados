@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCHEMA, type Db } from './db.js';
 
-const VERSION = 3;
+const VERSION = 4;
 
 type Row = Record<string, any>;
 
@@ -27,8 +27,10 @@ export function migrate(db: Db, dataDir: string): void {
   db.exec('BEGIN IMMEDIATE');
   try {
     if (isV1) fromV1(db);
-    else if (version === 2) toV3(db);
-    else db.exec(SCHEMA);
+    else if (version >= 2) {
+      if (version < 3) toV3(db);
+      toV4(db);
+    } else db.exec(SCHEMA);
     db.exec(`PRAGMA user_version = ${VERSION}`);
     db.exec('COMMIT');
   } catch (err) {
@@ -42,6 +44,16 @@ function toV3(db: Db): void {
   const columns = rows(db, 'PRAGMA table_info(tables)').map((c) => c.name);
   if (!columns.includes('pos_x')) db.exec('ALTER TABLE tables ADD COLUMN pos_x REAL');
   if (!columns.includes('pos_y')) db.exec('ALTER TABLE tables ADD COLUMN pos_y REAL');
+}
+
+/** v4: parentesco de cada invitacion, y nota y bloqueo de cada mesa. */
+function toV4(db: Db): void {
+  const has = (table: string, column: string) => rows(db, `PRAGMA table_info(${table})`).some((c) => c.name === column);
+  if (!has('invitations', 'side')) {
+    db.exec("ALTER TABLE invitations ADD COLUMN side TEXT NOT NULL DEFAULT '' CHECK (side IN ('','novio','novia','ambos'))");
+  }
+  if (!has('tables', 'notes')) db.exec("ALTER TABLE tables ADD COLUMN notes TEXT NOT NULL DEFAULT ''");
+  if (!has('tables', 'locked')) db.exec('ALTER TABLE tables ADD COLUMN locked INTEGER NOT NULL DEFAULT 0');
 }
 
 function fromV1(db: Db): void {

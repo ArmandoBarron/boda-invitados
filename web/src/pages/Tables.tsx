@@ -1,9 +1,9 @@
 import { DndContext, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { headcount, plural, type Status, type Table } from '../api';
+import { headcount, plural, SIDE_LABEL, tableSide, type Side, type SideCounts, type Status, type Table } from '../api';
 import { useEvent } from '../EventLayout';
-import { PageHeader, Stepper } from '../ui';
+import { Field, Modal, PageHeader, SIDE_STYLE, Stepper } from '../ui';
 import { useView } from '../useView';
 
 const VIEWS = ['rejilla', 'plano'] as const;
@@ -29,6 +29,9 @@ interface Part {
   count: number;
   status: Status;
   split: boolean;
+  side: Side;
+  /** Esta en una mesa bloqueada: no se puede mover. */
+  locked: boolean;
 }
 
 export function Tables() {
@@ -45,6 +48,7 @@ export function Tables() {
     useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }),
   );
 
+  const lockedIds = new Set(state.tables.filter((t) => t.locked).map((t) => t.id));
   const parts: Part[] = state.invitations.flatMap((inv) => {
     const free = headcount(inv) - inv.seats.reduce((n, s) => n + s.count, 0);
     const places = [...inv.seats.map((s) => ({ from: s.tableId as number | null, count: s.count }))];
@@ -56,6 +60,8 @@ export function Tables() {
       name: inv.name,
       status: inv.status,
       split: places.length > 1,
+      side: inv.side,
+      locked: p.from !== null && lockedIds.has(p.from),
     }));
   });
   const unseated = parts.filter((p) => p.from === null && (p.status === 'confirmado' || (withPending && p.status === 'pendiente')));
@@ -75,7 +81,7 @@ export function Tables() {
   const move = async (list: Part[], to: number | null) => {
     const single = list.length === 1 && one?.key === list[0]!.key;
     const moves = list
-      .filter((p) => p.from !== to)
+      .filter((p) => p.from !== to && !p.locked)
       .map((p) => ({ invitationId: p.invitationId, from: p.from, to, count: single ? moving : p.count }));
     if (!moves.length) return;
     choose([]);
@@ -266,8 +272,10 @@ function DropZone({ id, className, children }: { id: string | number; className:
   );
 }
 
+const DOT: Record<Side, string> = { '': 'hidden', novio: 'bg-novio', novia: 'bg-novia', ambos: 'bg-suave' };
+
 function PartChip({ part, selected, onToggle }: { part: Part; selected: boolean; onToggle: (key: string) => void }) {
-  const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({ id: part.key });
+  const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({ id: part.key, disabled: part.locked });
   return (
     <button
       ref={setNodeRef}
@@ -275,12 +283,15 @@ function PartChip({ part, selected, onToggle }: { part: Part; selected: boolean;
       {...attributes}
       {...listeners}
       aria-pressed={selected}
-      title={part.split ? 'Grupo separado' : undefined}
-      onClick={() => onToggle(part.key)}
-      className={`chip max-w-full select-none ${selected ? '' : 'bg-white'} ${part.status === 'pendiente' ? 'border-dashed' : ''} ${isDragging ? 'relative z-30 shadow-xl' : ''}`}
+      aria-disabled={part.locked || undefined}
+      title={[part.split && 'Grupo separado', part.side && `Parentesco: ${SIDE_LABEL[part.side]}`, part.locked && 'Mesa bloqueada'].filter(Boolean).join(' · ') || undefined}
+      onClick={() => !part.locked && onToggle(part.key)}
+      className={`chip max-w-full select-none ${part.locked ? 'cursor-default' : ''} ${selected ? '' : 'bg-white'} ${part.status === 'pendiente' ? 'border-dashed' : ''} ${isDragging ? 'relative z-30 shadow-xl' : ''}`}
       style={transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : undefined}
     >
+      <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[part.side]}`} />
       <span className="truncate">{part.name}</span>
+      {part.side && <span className="sr-only">{SIDE_LABEL[part.side]}</span>}
       <strong className="font-medium">×{part.count}</strong>
       {part.split && <span aria-label="grupo separado">✂</span>}
     </button>
@@ -304,7 +315,10 @@ function TableCard({
   chip: (p: Part) => ReactNode;
 }) {
   const { call, act } = useEvent();
+  const [editing, setEditing] = useState(false);
   const taken = members.reduce((n, p) => n + p.count, 0);
+  const counts = members.reduce<SideCounts>((c, p) => ({ ...c, [p.side]: c[p.side] + p.count }), { '': 0, novio: 0, novia: 0, ambos: 0 });
+  const majority = tableSide(counts);
   // La mesa recibe fichas (droppable) y, en el plano, se arrastra desde su asa (draggable).
   const drop = useDroppable({ id: table.id });
   const drag = useDraggable({ id: `mesa:${table.id}`, disabled: !plano });
@@ -320,13 +334,7 @@ function TableCard({
       }
     : undefined;
 
-  const edit = () => {
-    const name = prompt('Nombre de la mesa', table.name);
-    if (!name) return;
-    const capacity = Number(prompt('¿Cuántos lugares?', String(table.capacity)));
-    if (!capacity) return;
-    void act(() => call('PUT', `/tables/${table.id}`, { name, capacity }));
-  };
+  const toggleLock = () => void act(() => call('PATCH', `/tables/${table.id}/meta`, { locked: !table.locked }));
 
   const remove = () => {
     if (confirm(`¿Borrar ${table.name}? Sus invitados quedarán sin mesa.`)) void act(() => call('DELETE', `/tables/${table.id}`));
@@ -341,8 +349,18 @@ function TableCard({
     <section
       ref={ref}
       style={style}
-      className={`tarjeta transition hover:shadow-lg ${plano ? 'absolute w-56 bg-white' : 'animate-aparecer'} ${drag.isDragging ? 'z-30 shadow-xl' : ''} ${drop.isOver ? 'ring-2 ring-acento' : ''}`}
+      className={`tarjeta transition hover:shadow-lg ${plano ? 'absolute w-56 bg-white' : 'relative animate-aparecer'} ${drag.isDragging ? 'z-30 shadow-xl' : ''} ${drop.isOver ? 'ring-2 ring-acento' : ''}`}
     >
+      <button
+        type="button"
+        aria-pressed={table.locked}
+        aria-label={table.locked ? `Desbloquear ${table.name}` : `Bloquear ${table.name}`}
+        title={table.locked ? 'Bloqueada: toca para desbloquear' : 'Bloquear para que no cambie'}
+        onClick={toggleLock}
+        className={`no-imprimir absolute top-1 left-1 grid size-11 cursor-pointer place-items-center rounded-full text-lg hover:bg-nube ${table.locked ? '' : 'opacity-40 hover:opacity-100'}`}
+      >
+        {table.locked ? '🔒' : '🔓'}
+      </button>
       {plano && (
         <button
           type="button"
@@ -364,7 +382,25 @@ function TableCard({
           {taken}/{table.capacity}
         </text>
       </svg>
-      <h2 className="mt-2 mb-2 text-center text-lg font-medium">{table.name}</h2>
+      <h2 className="mt-2 mb-1 text-center text-lg font-medium">{table.name}</h2>
+      <div className="mb-2 flex flex-col items-center gap-1 text-xs">
+        <p className="flex flex-wrap justify-center gap-1.5">
+          {majority.kind !== 'sin' && (
+            <span className={`rounded-full px-2 py-0.5 font-medium ${majority.kind === 'mixta' ? 'border border-linea bg-nube text-tinta' : SIDE_STYLE[majority.kind]}`}>
+              {majority.kind === 'mixta' ? 'Mixta' : `Mayoría ${majority.kind} · ${majority.count} de ${majority.of}`}
+            </span>
+          )}
+          {table.locked && <span className="rounded-full bg-tinta px-2 py-0.5 font-medium text-white">🔒 Bloqueada</span>}
+        </p>
+        {taken > 0 && (
+          <p className="text-suave">
+            {(['novio', 'novia', 'ambos', ''] as const)
+              .filter((s) => counts[s] > 0)
+              .map((s) => `${SIDE_LABEL[s]} ${counts[s]}`)
+              .join(' · ')}
+          </p>
+        )}
+      </div>
       <div className="no-imprimir flex flex-wrap justify-center gap-1.5">{members.map(chip)}</div>
       <ul className="hidden text-center print:block">
         {members.map((m) => (
@@ -373,19 +409,89 @@ function TableCard({
           </li>
         ))}
       </ul>
-      {moving > 0 && (
+      {table.notes && (
+        <p className="no-imprimir mt-2 rounded-xl bg-nube p-2 text-center text-xs whitespace-pre-wrap text-suave">
+          <span className="font-medium text-tinta">Nota:</span> {table.notes}
+        </p>
+      )}
+      {moving > 0 && !table.locked && (
         <button type="button" className="btn btn-primario mt-3 w-full" onClick={onPlace}>
           Sentar aquí ({moving})
         </button>
       )}
       <div className="no-imprimir mt-3 flex justify-center gap-4 text-xs text-suave">
-        <button type="button" className="cursor-pointer hover:underline" onClick={edit}>
-          Editar
+        <button type="button" className="min-h-11 cursor-pointer px-2 hover:underline" onClick={() => setEditing(true)}>
+          {table.locked ? 'Nota' : 'Editar'}
         </button>
-        <button type="button" className="cursor-pointer hover:underline" onClick={remove}>
-          Borrar
-        </button>
+        {!table.locked && (
+          <button type="button" className="min-h-11 cursor-pointer px-2 hover:underline" onClick={remove}>
+            Borrar
+          </button>
+        )}
       </div>
+      {editing && <TableDialog table={table} taken={taken} onClose={() => setEditing(false)} />}
     </section>
+  );
+}
+
+/** Nombre, capacidad, nota privada y bloqueo de una mesa. */
+function TableDialog({ table, taken, onClose }: { table: Table; taken: number; onClose: () => void }) {
+  const { call, act } = useEvent();
+  const [name, setName] = useState(table.name);
+  const [capacity, setCapacity] = useState(table.capacity);
+  const [notes, setNotes] = useState(table.notes);
+  const [locked, setLocked] = useState(table.locked);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const ok = await act(async () => {
+      // Con la mesa bloqueada el nombre y la capacidad no se tocan; la nota y el bloqueo siempre se pueden.
+      if (!table.locked) await call('PUT', `/tables/${table.id}`, { name, capacity });
+      await call('PATCH', `/tables/${table.id}/meta`, { notes, locked });
+    });
+    setBusy(false);
+    if (ok) onClose();
+  };
+
+  return (
+    <Modal title={table.locked ? `${table.name} (bloqueada)` : 'Editar mesa'} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Nombre">
+            <input className="campo" value={name} onChange={(e) => setName(e.target.value)} required maxLength={40} disabled={table.locked} />
+          </Field>
+          <Field label="Lugares" hint={taken > 0 ? `Hay ${taken} sentados` : undefined}>
+            <input
+              className="campo"
+              type="number"
+              min={Math.max(1, taken)}
+              max={50}
+              value={capacity}
+              onChange={(e) => setCapacity(Number(e.target.value))}
+              required
+              disabled={table.locked}
+            />
+          </Field>
+        </div>
+        {table.locked && <p className="text-sm text-suave">Para cambiar el nombre o los lugares, primero desbloquea la mesa y guarda.</p>}
+        <Field label="Nota privada" hint="Solo la ve el equipo: no sale en el link del invitado ni en los mensajes de WhatsApp.">
+          <textarea className="campo min-h-24" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} placeholder="Ej. Tíos de Monterrey, cerca de la pista" />
+        </Field>
+        <label className="flex items-start gap-3 rounded-2xl bg-nube p-3 text-sm">
+          <input type="checkbox" className="mt-0.5 size-5 shrink-0" checked={locked} onChange={(e) => setLocked(e.target.checked)} />
+          <span>
+            <strong className="font-medium">Bloquear esta mesa</strong>
+            <span className="block text-suave">Nadie podrá sentarse ni salir de ella, y no se podrá renombrar, cambiar su capacidad ni borrar. La nota se puede seguir editando.</span>
+          </span>
+        </label>
+        <div className="flex justify-end">
+          <button className="btn btn-primario" disabled={busy}>
+            Guardar
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

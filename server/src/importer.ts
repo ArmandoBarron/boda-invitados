@@ -7,6 +7,7 @@ import {
   moveSeats,
   seatedAt,
   setAnswer,
+  type Side,
   type Status,
 } from './data.js';
 import { one, run, tx, type Db } from './db.js';
@@ -15,7 +16,7 @@ import { HttpError, normalize } from './util.js';
 
 export const MAX_ROWS = 2000;
 
-export const FIELDS = ['name', 'family', 'phone', 'passes', 'group', 'status', 'attending', 'notes', 'table'] as const;
+export const FIELDS = ['name', 'family', 'phone', 'passes', 'group', 'side', 'status', 'attending', 'notes', 'table'] as const;
 export type Field = (typeof FIELDS)[number];
 /** Campo -> indice de columna. */
 export type Mapping = Partial<Record<Field, number>>;
@@ -84,6 +85,15 @@ export function parseStatus(value: string): Status {
   return 'pendiente';
 }
 
+/** "Novio", "de la novia", "Ambos"... -> lado; lo que no se reconoce queda sin definir. */
+export function parseSide(value: string): Side {
+  const v = normalize(value).replace(/[.!]/g, '');
+  if (/^(ambos|ambas|los dos|comun|ambos lados)/.test(v)) return 'ambos';
+  if (/^(novio|del novio|el novio|groom)/.test(v)) return 'novio';
+  if (/^(novia|de la novia|la novia|bride)/.test(v)) return 'novia';
+  return '';
+}
+
 /** "3" -> Mesa 3; "Mesa 1 (3), Mesa 2 (1)" (como lo exporta la app) -> dos partes. */
 function parseTables(value: string): { name: string; count?: number }[] {
   return value
@@ -101,6 +111,7 @@ export interface Planned {
   name: string;
   phone: string;
   group: string;
+  side: Side;
   notes: string;
   passes: number;
   status: Status;
@@ -181,6 +192,7 @@ export function planImport(db: Db, eventId: number, rows: string[][], mapping: M
       name,
       phone,
       group: first('group').slice(0, 60),
+      side: parseSide(first('side')),
       notes: notes.slice(0, 500),
       passes,
       status,

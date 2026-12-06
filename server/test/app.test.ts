@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { backup } from '../src/backup.js';
-import { parseCsv, parseStatus, readFile } from '../src/importer.js';
+import { parseCsv, parseSide, parseStatus, readFile } from '../src/importer.js';
 import { render } from '../src/messages.js';
 import { toWhatsApp } from '../src/phone.js';
 import { rsvpClosed } from '../src/settings.js';
@@ -91,16 +91,16 @@ describe('importar y exportar', () => {
   });
 
   it('lo exportado se vuelve a importar igual, incluso con grupos separados', async () => {
-    const inv = await invite('Ana', 4, { status: 'confirmado', attending: 3 });
+    const inv = await invite('Ana', 4, { status: 'confirmado', attending: 3, side: 'novia' });
     await admin('POST', '/tables', { count: 2, capacity: 8 });
     const [a, b] = (await state()).tables;
     await move(inv.id, 2, null, a.id);
     await move(inv.id, 1, null, b.id);
     const { res } = await admin('GET', '/export.xlsx');
     const file = await readFile('invitados.xlsx', res.rawPayload);
-    const mapping = { name: 0, phone: 1, passes: 2, group: 3, status: 4, attending: 5, table: 6, notes: 7 };
+    const mapping = { name: 0, phone: 1, passes: 2, group: 3, side: 4, status: 5, attending: 6, table: 7, notes: 8 };
     const [planned] = (await admin('POST', '/import/preview', { rows: file.rows, mapping })).body;
-    expect(planned).toMatchObject({ name: 'Ana', passes: 4, status: 'confirmado', attending: 3 });
+    expect(planned).toMatchObject({ name: 'Ana', passes: 4, status: 'confirmado', attending: 3, side: 'novia' });
     expect(planned.tables).toEqual([{ name: 'Mesa 1', count: 2 }, { name: 'Mesa 2', count: 1 }]);
   });
 });
@@ -261,6 +261,98 @@ describe('mesas y mensajes', () => {
   });
 });
 
+describe('parentesco', () => {
+  it('se guarda al crear y editar, se valida y se cambia en lote', async () => {
+    const ana = await invite('Ana', 2, { side: 'novio' });
+    const luis = await invite('Luis');
+    expect([ana.side, luis.side]).toEqual(['novio', '']);
+
+    const edit = (id: number, side: string) =>
+      admin('PUT', `/invitations/${id}`, { name: 'X', passes: 1, side });
+    expect((await edit(luis.id, 'novia')).body.side).toBe('novia');
+    expect((await edit(luis.id, 'tio')).code).toBe(400);
+
+    await admin('POST', '/invitations/bulk', { action: 'side', ids: [ana.id, luis.id], side: 'ambos' });
+    expect((await state()).invitations.map((i: any) => i.side)).toEqual(['ambos', 'ambos']);
+    expect((await admin('POST', '/invitations/bulk', { action: 'side', ids: [ana.id], side: 'raro' })).code).toBe(400);
+  });
+
+  it('se importa con distintas formas de escribirlo', () => {
+    expect(['Novio', 'del novio', 'Novia', 'De la novia', 'Ambos', 'ambas', 'los dos', '', 'primo'].map(parseSide)).toEqual([
+      'novio', 'novio', 'novia', 'novia', 'ambos', 'ambos', 'ambos', '', '',
+    ]);
+  });
+});
+
+describe('notas y bloqueo de mesas', () => {
+  const setup = async () => {
+    const ana = await invite('Ana', 3, { status: 'confirmado', attending: 3 });
+    const luis = await invite('Luis', 2, { status: 'confirmado', attending: 2 });
+    await admin('POST', '/tables', { count: 2, capacity: 6 });
+    const [a, b] = (await state()).tables;
+    await move(ana.id, 3, null, a.id);
+    return { ana, luis, a, b };
+  };
+  const tableOf = async (id: number) => (await state()).tables.find((t: any) => t.id === id);
+
+  it('guarda la nota y el bloqueo, y vienen sin bloquear ni nota por defecto', async () => {
+    const { a } = await setup();
+    expect(await tableOf(a.id)).toMatchObject({ notes: '', locked: false });
+    expect((await admin('PATCH', `/tables/${a.id}/meta`, { notes: ' Familia de la novia ', locked: true })).code).toBe(200);
+    expect(await tableOf(a.id)).toMatchObject({ notes: 'Familia de la novia', locked: true });
+    expect((await admin('PATCH', `/tables/${a.id}/meta`, { notes: 'x'.repeat(301) })).code).toBe(400);
+  });
+
+  it('una mesa bloqueada no deja sentar, quitar, editar ni borrar', async () => {
+    const { ana, luis, a, b } = await setup();
+    await admin('PATCH', `/tables/${a.id}/meta`, { locked: true });
+
+    expect((await move(luis.id, 2, null, a.id)).code).toBe(409);
+    expect((await move(ana.id, 3, a.id, null)).code).toBe(409);
+    expect((await move(ana.id, 3, a.id, b.id)).code).toBe(409);
+    expect((await admin('PUT', `/tables/${a.id}`, { name: 'Otra', capacity: 6 })).code).toBe(409);
+    expect((await admin('DELETE', `/tables/${a.id}`)).code).toBe(409);
+    const s = await state();
+    expect(s.tables).toHaveLength(2);
+    expect(s.invitations.find((i: any) => i.id === ana.id).seats).toEqual([{ tableId: a.id, count: 3 }]);
+    expect((await move(luis.id, 2, null, b.id)).code).toBe(200);
+  });
+
+  it('no deja borrar invitaciones sentadas en una mesa bloqueada, y nota y desbloqueo siguen disponibles', async () => {
+    const { ana, luis, a } = await setup();
+    await admin('PATCH', `/tables/${a.id}/meta`, { locked: true });
+
+    expect((await admin('DELETE', `/invitations/${ana.id}`)).code).toBe(409);
+    expect((await admin('POST', '/invitations/bulk', { action: 'delete', ids: [luis.id, ana.id] })).code).toBe(409);
+    expect((await state()).invitations).toHaveLength(2);
+
+    expect((await admin('PATCH', `/tables/${a.id}/meta`, { notes: 'Con nota' })).code).toBe(200);
+    expect(await tableOf(a.id)).toMatchObject({ notes: 'Con nota', locked: true });
+    await admin('PATCH', `/tables/${a.id}/meta`, { locked: false });
+    expect((await admin('DELETE', `/invitations/${ana.id}`)).code).toBe(200);
+  });
+
+  it('si un invitado cambia su respuesta, la mesa bloqueada igual libera sus lugares', async () => {
+    const { ana, a } = await setup();
+    await admin('PATCH', `/tables/${a.id}/meta`, { locked: true });
+    await rsvp(ana.token, { attending: true, companions: 0 });
+    const inv = (await state()).invitations.find((i: any) => i.id === ana.id);
+    expect(inv.seats).toEqual([{ tableId: a.id, count: 1 }]);
+    expect(inv.released).toBe('2 en Mesa 1');
+  });
+
+  it('la nota de la mesa nunca llega al invitado', async () => {
+    const { ana, a } = await setup();
+    await admin('PATCH', `/tables/${a.id}/meta`, { notes: 'SECRETO-DEL-EQUIPO' });
+    await admin('PATCH', '/settings', { tablesPublished: true });
+    const pub = await rsvp(ana.token);
+    expect(JSON.stringify(pub.body)).not.toContain('SECRETO-DEL-EQUIPO');
+    expect(pub.body.table).toBe('Mesa 1');
+    const messages = (await admin('GET', '/messages?type=mesa')).body;
+    expect(JSON.stringify(messages)).not.toContain('SECRETO-DEL-EQUIPO');
+  });
+});
+
 describe('acciones en lote sobre invitaciones', () => {
   it('cambia estado y grupo de varias, y las borra', async () => {
     const [ana, luis, eva] = [await invite('Ana', 2), await invite('Luis', 1), await invite('Eva', 3)];
@@ -367,7 +459,31 @@ describe('migracion de la v2 a la v3', () => {
     const again = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
     const rows = again.db.prepare('SELECT id, name, capacity, pos_x, pos_y FROM tables').all().map((r) => ({ ...r }));
     expect(rows).toEqual([{ id: 4, name: 'Mesa 1', capacity: 8, pos_x: null, pos_y: null }]);
-    expect(again.db.prepare('PRAGMA user_version').get()!.user_version).toBe(3);
+    expect(again.db.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    await again.app.close();
+  });
+
+  it('de la v3 agrega parentesco, notas y bloqueo conservando lo que habia', async () => {
+    const old = join(dir, 'v3');
+    mkdirSync(old);
+    const first = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
+    first.db.exec(`
+      INSERT INTO events (id, name, created_at) VALUES (1, 'Mi boda', 1);
+      INSERT INTO invitations (id, event_id, name, token, created_at) VALUES (9, 1, 'Ana', 'tok9', 1);
+      INSERT INTO tables (id, event_id, name, capacity) VALUES (4, 1, 'Mesa 1', 8);
+      ALTER TABLE invitations DROP COLUMN side;
+      ALTER TABLE tables DROP COLUMN notes;
+      ALTER TABLE tables DROP COLUMN locked;
+      PRAGMA user_version = 3;
+    `);
+    await first.app.close();
+
+    const again = await buildApp({ dataDir: old, webDir: join(dir, 'sin-web'), admins: [] });
+    const row = (sql: string) => ({ ...again.db.prepare(sql).get()! });
+    expect(row('SELECT name, side FROM invitations')).toEqual({ name: 'Ana', side: '' });
+    expect(row('SELECT name, notes, locked FROM tables')).toEqual({ name: 'Mesa 1', notes: '', locked: 0 });
+    expect(again.db.prepare('PRAGMA user_version').get()!.user_version).toBe(4);
+    expect(() => again.db.exec("UPDATE invitations SET side = 'otro'")).toThrow();
     await again.app.close();
   });
 });

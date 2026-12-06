@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { STATUS_LABEL, type Invitation, type Status } from '../api';
+import { SIDE_LABEL, SIDES, STATUS_LABEL, type Invitation, type Side, type Status } from '../api';
 import { useEvent } from '../EventLayout';
 import { Field, Modal } from '../ui';
 
@@ -8,6 +8,7 @@ export function InvitationForm({ invitation, groups, onClose }: { invitation: In
   const [name, setName] = useState(invitation?.name ?? '');
   const [phone, setPhone] = useState(invitation?.phone ?? '');
   const [group, setGroup] = useState(invitation?.group ?? '');
+  const [side, setSide] = useState<Side>(invitation?.side ?? '');
   const [notes, setNotes] = useState(invitation?.notes ?? '');
   const [passes, setPasses] = useState(invitation?.passes ?? 1);
   const [status, setStatus] = useState<Status>(invitation?.status ?? 'pendiente');
@@ -21,6 +22,7 @@ export function InvitationForm({ invitation, groups, onClose }: { invitation: In
       name,
       phone,
       group,
+      side,
       notes,
       passes,
       status,
@@ -56,6 +58,15 @@ export function InvitationForm({ invitation, groups, onClose }: { invitation: In
                 <option key={g} value={g} />
               ))}
             </datalist>
+          </Field>
+          <Field label="Parentesco" hint="De qué lado viene: sirve para filtrar y para las estadísticas">
+            <select className="campo" value={side} onChange={(e) => setSide(e.target.value as Side)}>
+              {[...SIDES].reverse().map((s) => (
+                <option key={s} value={s}>
+                  {SIDE_LABEL[s]}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Confirmación">
             <select className="campo" value={status} onChange={(e) => setStatus(e.target.value as Status)}>

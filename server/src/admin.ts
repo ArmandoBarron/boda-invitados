@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { requireUser } from './auth.js';
 import type { Config } from './config.js';
 import {
+  assertNotInLockedTable,
+  assertUnlocked,
   createInvitation,
   listInvitations,
   listTables,
@@ -12,6 +14,7 @@ import {
   requireTable,
   seatedAt,
   setAnswer,
+  SIDES,
   STATUSES,
 } from './data.js';
 import { all, one, run, tx, type Db } from './db.js';
@@ -32,6 +35,7 @@ const invitationInput = z.object({
   name: z.string().trim().min(1, 'Falta el nombre').max(120),
   phone: z.string().trim().max(40).default(''),
   group: z.string().trim().max(60).default(''),
+  side: z.enum(SIDES).default(''),
   notes: z.string().trim().max(500).default(''),
   passes: z.number().int().min(1, 'Al menos 1 pase').max(MAX_PASSES),
   status: status.default('pendiente'),
@@ -178,10 +182,11 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
     tx(db, () => {
       run(
         db,
-        'UPDATE invitations SET name = ?, phone = ?, grp = ?, notes = ?, passes = ? WHERE id = ?',
+        'UPDATE invitations SET name = ?, phone = ?, grp = ?, side = ?, notes = ?, passes = ? WHERE id = ?',
         input.name,
         input.phone,
         input.group,
+        input.side,
         input.notes,
         input.passes,
         invitation.id,
@@ -192,7 +197,12 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
   });
 
   app.delete('/invitations/:id', async (req) => {
-    run(db, 'DELETE FROM invitations WHERE id = ? AND event_id = ?', param(req, 'id'), eventId(req));
+    const event = eventId(req);
+    const invitationId = param(req, 'id');
+    tx(db, () => {
+      assertNotInLockedTable(db, event, [invitationId]);
+      run(db, 'DELETE FROM invitations WHERE id = ? AND event_id = ?', invitationId, event);
+    });
     return { ok: true };
   });
 
@@ -211,15 +221,18 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
       .discriminatedUnion('action', [
         z.object({ action: z.literal('answer'), ids, status }),
         z.object({ action: z.literal('group'), ids, group: z.string().trim().max(60) }),
+        z.object({ action: z.literal('side'), ids, side: z.enum(SIDES) }),
         z.object({ action: z.literal('delete'), ids }),
       ])
       .parse(req.body);
     tx(db, () => {
       // Todo o nada: si alguna no existe (o es de otro evento) no se toca ninguna.
       const invitations = [...new Set(body.ids)].map((invitationId) => requireInvitation(db, event, invitationId));
+      if (body.action === 'delete') assertNotInLockedTable(db, event, invitations.map((i) => i.id));
       for (const invitation of invitations) {
         if (body.action === 'answer') setAnswer(db, invitation.id, body.status);
         else if (body.action === 'group') run(db, 'UPDATE invitations SET grp = ? WHERE id = ?', body.group, invitation.id);
+        else if (body.action === 'side') run(db, 'UPDATE invitations SET side = ? WHERE id = ?', body.side, invitation.id);
         else run(db, 'DELETE FROM invitations WHERE id = ?', invitation.id);
       }
     });
@@ -252,6 +265,7 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
   app.put('/tables/:id', async (req) => {
     const event = eventId(req);
     const table = requireTable(db, event, param(req, 'id'));
+    assertUnlocked(table);
     const input = tableInput.parse(req.body);
     const seated = seatedAt(db, table.id);
     if (input.capacity < seated) throw new HttpError(409, `Ya hay ${seated} personas sentadas en esta mesa`);
@@ -263,7 +277,18 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
   });
 
   app.delete('/tables/:id', async (req) => {
-    run(db, 'DELETE FROM tables WHERE id = ? AND event_id = ?', param(req, 'id'), eventId(req));
+    const event = eventId(req);
+    const table = one<{ id: number }>(db, 'SELECT id FROM tables WHERE id = ? AND event_id = ?', param(req, 'id'), event);
+    if (table) assertUnlocked(requireTable(db, event, table.id));
+    run(db, 'DELETE FROM tables WHERE id = ? AND event_id = ?', param(req, 'id'), event);
+    return { ok: true };
+  });
+
+  // Nota privada y bloqueo: siempre se pueden cambiar, incluso con la mesa bloqueada (si no, no habria como desbloquearla).
+  app.patch('/tables/:id/meta', async (req) => {
+    const table = requireTable(db, eventId(req), param(req, 'id'));
+    const body = z.object({ notes: z.string().trim().max(300).optional(), locked: z.boolean().optional() }).parse(req.body);
+    run(db, 'UPDATE tables SET notes = ?, locked = ? WHERE id = ?', body.notes ?? table.notes, (body.locked ?? table.locked) ? 1 : 0, table.id);
     return { ok: true };
   });
 

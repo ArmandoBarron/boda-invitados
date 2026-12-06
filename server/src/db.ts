@@ -43,6 +43,8 @@ export const SCHEMA = `
     phone TEXT NOT NULL DEFAULT '',
     token TEXT NOT NULL UNIQUE,
     grp TEXT NOT NULL DEFAULT '',
+    -- De que lado viene: '' (sin definir), 'novio', 'novia' o 'ambos'.
+    side TEXT NOT NULL DEFAULT '' CHECK (side IN ('','novio','novia','ambos')),
     notes TEXT NOT NULL DEFAULT '',
     passes INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'pendiente' CHECK (status IN ('pendiente','confirmado','no_asiste')),
@@ -63,6 +65,9 @@ export const SCHEMA = `
     capacity INTEGER NOT NULL,
     pos_x REAL,
     pos_y REAL,
+    -- Nota privada del equipo y bloqueo contra cambios de gente, edicion o borrado.
+    notes TEXT NOT NULL DEFAULT '',
+    locked INTEGER NOT NULL DEFAULT 0,
     UNIQUE (event_id, name)
   );
   -- Cuantas personas de una invitacion van en cada mesa (varias filas = grupo separado).

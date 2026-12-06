@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { headcount, plural, STATUS_LABEL, type Invitation, type Status } from '../api';
+import { headcount, plural, SIDE_LABEL, STATUS_LABEL, type Invitation, type Side, type Status } from '../api';
 import { useEvent } from '../EventLayout';
-import { StatusButton, Stepper } from '../ui';
+import { SideBadge, StatusButton, Stepper } from '../ui';
 
-type SortKey = 'name' | 'phone' | 'group' | 'passes' | 'status' | 'attending' | 'table' | 'notes';
+type SortKey = 'name' | 'phone' | 'group' | 'side' | 'passes' | 'status' | 'attending' | 'table' | 'notes';
 interface Sort {
   key: SortKey;
   dir: 'asc' | 'desc';
@@ -14,6 +14,7 @@ const SORT_LABEL: Record<SortKey, string> = {
   name: 'Nombre',
   phone: 'WhatsApp',
   group: 'Grupo',
+  side: 'Parentesco',
   passes: 'Pases',
   status: 'Estado',
   attending: 'Asisten',
@@ -48,6 +49,7 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
       case 'name': return inv.name;
       case 'phone': return inv.phone;
       case 'group': return inv.group;
+      case 'side': return SIDE_LABEL[inv.side];
       case 'passes': return inv.passes;
       case 'status': return STATUS_LABEL[inv.status];
       case 'attending': return inv.status === 'confirmado' ? inv.attending : -1;
@@ -83,12 +85,13 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
     });
   const toggleAll = () => setSelected(allChosen ? new Set() : new Set(sorted.map((i) => i.id)));
 
-  const save = (inv: Invitation, patch: Partial<Pick<Invitation, 'name' | 'phone' | 'group' | 'notes' | 'passes'>>) =>
+  const save = (inv: Invitation, patch: Partial<Pick<Invitation, 'name' | 'phone' | 'group' | 'side' | 'notes' | 'passes'>>) =>
     act(() =>
       call('PUT', `/invitations/${inv.id}`, {
         name: inv.name,
         phone: inv.phone,
         group: inv.group,
+        side: inv.side,
         notes: inv.notes,
         passes: inv.passes,
         status: inv.status,
@@ -201,7 +204,10 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
               )}
               <button type="button" className="min-h-11 min-w-0 flex-1 cursor-pointer text-left" onClick={() => onEdit(inv)}>
                 <span className="block truncate font-medium">{inv.name}</span>
-                <span className="block truncate text-xs text-suave">{[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}</span>
+                <span className="flex items-center gap-1.5 text-xs text-suave">
+                  <span className="truncate">{[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}</span>
+                  <SideBadge side={inv.side} />
+                </span>
               </button>
               <StatusButton status={inv.status} onChange={(status) => answer(inv, status)} />
             </div>
@@ -228,6 +234,7 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
               {th('name', 'min-w-40')}
               {th('phone', 'min-w-32')}
               {th('group', 'min-w-28')}
+              {th('side', 'min-w-28')}
               {th('passes', 'w-16')}
               {th('status')}
               {th('attending', 'min-w-36')}
@@ -250,6 +257,20 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
                 </td>
                 <td className="px-1 py-1">
                   <Cell label={`Grupo de ${inv.name}`} value={inv.group} list="grupos-tabla" onSave={(group) => save(inv, { group })} />
+                </td>
+                <td className="px-1 py-1">
+                  <select
+                    className="celda"
+                    aria-label={`Parentesco de ${inv.name}`}
+                    value={inv.side}
+                    onChange={(e) => void save(inv, { side: e.target.value as Side })}
+                  >
+                    {(['', 'novio', 'novia', 'ambos'] as const).map((s) => (
+                      <option key={s} value={s}>
+                        {SIDE_LABEL[s]}
+                      </option>
+                    ))}
+                  </select>
                 </td>
                 <td className="px-1 py-1">
                   <Cell label={`Pases de ${inv.name}`} value={String(inv.passes)} number onSave={(passes) => save(inv, { passes: Number(passes) })} />
@@ -302,6 +323,18 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
                 {STATUS_LABEL[s]}
               </option>
             ))}
+          </select>
+          <select
+            className="campo w-auto text-tinta"
+            aria-label="Cambiar parentesco"
+            value=""
+            onChange={(e) => e.target.value && void bulk({ action: 'side', side: e.target.value === 'ninguno' ? '' : e.target.value })}
+          >
+            <option value="">Parentesco…</option>
+            <option value="novio">Novio</option>
+            <option value="novia">Novia</option>
+            <option value="ambos">Ambos</option>
+            <option value="ninguno">Sin definir</option>
           </select>
           <button type="button" className="btn text-tinta" onClick={bulkGroup}>
             Grupo
@@ -382,7 +415,7 @@ function TableSelect({
   className,
 }: {
   inv: Invitation;
-  tables: { id: number; name: string }[];
+  tables: { id: number; name: string; locked: boolean }[];
   onPlace: (inv: Invitation, to: number | null) => Promise<boolean>;
   className: string;
 }) {
@@ -394,18 +427,22 @@ function TableSelect({
       </span>
     );
   }
+  const current = inv.seats[0]?.tableId;
+  const pinned = tables.find((t) => t.id === current)?.locked ?? false;
   return (
     <select
       className={className}
       aria-label={`Mesa de ${inv.name}`}
-      disabled={headcount(inv) === 0 && inv.seats.length === 0}
-      value={inv.seats[0]?.tableId ?? ''}
+      title={pinned ? 'La mesa está bloqueada: desbloquéala en Mesas para moverlos' : undefined}
+      disabled={pinned || (headcount(inv) === 0 && inv.seats.length === 0)}
+      value={current ?? ''}
       onChange={(e) => void onPlace(inv, e.target.value ? Number(e.target.value) : null)}
     >
       <option value="">Sin mesa</option>
       {tables.map((t) => (
-        <option key={t.id} value={t.id}>
+        <option key={t.id} value={t.id} disabled={t.locked && t.id !== current}>
           {t.name}
+          {t.locked ? ' 🔒' : ''}
         </option>
       ))}
     </select>

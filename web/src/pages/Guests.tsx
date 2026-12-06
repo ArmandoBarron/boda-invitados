@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { headcount, plain, plural, STATUS_LABEL, type Invitation, type Status } from '../api';
+import { headcount, plain, plural, SIDES, STATUS_LABEL, type Invitation, type Side, type Status } from '../api';
 import { useEvent } from '../EventLayout';
-import { PageHeader, StatusButton, Stepper } from '../ui';
+import { PageHeader, SideBadge, StatusButton, Stepper } from '../ui';
 import { isWide, useView } from '../useView';
 import { GuestsTable } from './GuestsTable';
 import { ImportDialog } from './ImportDialog';
@@ -24,6 +24,9 @@ export function Guests() {
   const [importing, setImporting] = useState(params.has('importar'));
   const [copied, setCopied] = useState<number | null>(null);
   const filter = params.get('estado') as Status | null;
+  /** ?parentesco=novio|novia|ambos|ninguno (ninguno = sin definir). */
+  const sideParam = params.get('parentesco');
+  const sideFilter: Side | 'ninguno' | null = sideParam === 'ninguno' || SIDES.some((s) => s && s === sideParam) ? (sideParam as Side | 'ninguno') : null;
   const tables = new Map(state.tables.map((t) => [t.id, t.name]));
   const groups = [...new Set(state.invitations.map((i) => i.group).filter(Boolean))].sort();
 
@@ -37,10 +40,11 @@ export function Guests() {
     (i) =>
       (!group || i.group === group) &&
       (!filter || i.status === filter) &&
+      (!sideFilter || i.side === (sideFilter === 'ninguno' ? '' : sideFilter)) &&
       atTable(i) &&
       (!query || plain([i.name, i.phone, i.group, i.notes].join(' ')).includes(query)),
   );
-  const activeFilters = [group, filter, tableFilter].filter(Boolean).length;
+  const activeFilters = [group, filter, tableFilter, sideFilter].filter(Boolean).length;
 
   const setStatusFilter = (status: Status | null) =>
     setParams(
@@ -48,6 +52,17 @@ export function Guests() {
         const next = new URLSearchParams(current);
         if (status) next.set('estado', status);
         else next.delete('estado');
+        return next;
+      },
+      { replace: true },
+    );
+
+  const setSideFilter = (value: string) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (value) next.set('parentesco', value);
+        else next.delete('parentesco');
         return next;
       },
       { replace: true },
@@ -102,6 +117,13 @@ export function Guests() {
             ))}
           </select>
         )}
+        <select className="campo sm:w-60" value={sideFilter ?? ''} onChange={(e) => setSideFilter(e.target.value)} aria-label="Parentesco">
+          <option value="">Todo parentesco</option>
+          <option value="novio">Del novio</option>
+          <option value="novia">De la novia</option>
+          <option value="ambos">De ambos</option>
+          <option value="ninguno">Sin definir</option>
+        </select>
         {state.tables.length > 0 && (
           <select className="campo sm:w-60" value={tableFilter} onChange={(e) => setTableFilter(e.target.value)} aria-label="Mesa">
             <option value="">Todas las mesas</option>
@@ -139,7 +161,10 @@ export function Guests() {
             <li key={inv.id} className="tarjeta">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <h2 className="truncate font-medium">{inv.name}</h2>
+                  <h2 className="flex items-center gap-2 font-medium">
+                    <span className="truncate">{inv.name}</span>
+                    <SideBadge side={inv.side} />
+                  </h2>
                   <p className="text-sm text-suave">{[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}</p>
                   <p className="text-xs text-suave">
                     {[

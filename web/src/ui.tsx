@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { STATUS_LABEL, type Status } from './api';
+import { SIDE_LABEL, STATUS_LABEL, type Side, type Status } from './api';
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -42,6 +42,23 @@ export function StatusButton({ status, onChange }: { status: Status; onChange: (
     >
       {STATUS_LABEL[status]}
     </button>
+  );
+}
+
+export const SIDE_STYLE: Record<Side, string> = {
+  '': 'bg-nube text-suave',
+  novio: 'bg-novio-fondo text-novio',
+  novia: 'bg-novia-fondo text-novia',
+  ambos: 'bg-nube text-tinta',
+};
+
+/** Etiqueta de parentesco; sin definir no ocupa lugar. */
+export function SideBadge({ side }: { side: Side }) {
+  if (!side) return null;
+  return (
+    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${SIDE_STYLE[side]}`}>
+      {SIDE_LABEL[side]}
+    </span>
   );
 }
 

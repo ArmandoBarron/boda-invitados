@@ -1,7 +1,9 @@
 import { Link } from 'react-router-dom';
-import { headcount, plural } from '../api';
+import { headcount, plural, SIDE_LABEL, sideStats, type Side } from '../api';
 import { useEvent } from '../EventLayout';
-import { PageHeader } from '../ui';
+import { PageHeader, SIDE_STYLE } from '../ui';
+
+const SIDE_LINK: Record<Side, string> = { novio: 'novio', novia: 'novia', ambos: 'ambos', '': 'ninguno' };
 
 function daysUntil(iso: string) {
   const [y, m, d] = iso.split('-').map(Number);
@@ -25,6 +27,10 @@ export function Dashboard() {
     { label: 'Pendientes', value: pending, to: 'invitados?estado=pendiente', color: 'text-espera' },
     { label: 'No asisten', value: declined, to: 'invitados?estado=no_asiste', color: 'text-no' },
   ];
+
+  const bySide = sideStats(invitations);
+  const sides = (['novio', 'novia', 'ambos', ''] as const).filter((s) => bySide[s].invitations > 0);
+  const anySide = sides.some((s) => s !== '');
 
   const waiting = invitations.filter((i) => i.status === 'pendiente');
   const notSent = waiting.filter((i) => !i.inviteSentAt).length;
@@ -79,6 +85,42 @@ export function Dashboard() {
           </Link>
         ))}
       </div>
+      <section className="mt-8" aria-labelledby="por-parentesco">
+        <h2 id="por-parentesco" className="mb-3 text-xl font-medium">
+          Por parentesco
+        </h2>
+        {anySide ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {sides.map((s) => {
+              const st = bySide[s];
+              return (
+                <Link key={s} to={path(`invitados?parentesco=${SIDE_LINK[s]}`)} className="tarjeta transition hover:-translate-y-1 hover:shadow-lg">
+                  <span className={`inline-flex rounded-full px-2.5 py-0.5 text-sm font-medium ${SIDE_STYLE[s]}`}>{SIDE_LABEL[s]}</span>
+                  <strong className="mt-2 block text-4xl font-medium tracking-tight">{st.places}</strong>
+                  <span className="text-sm text-suave">
+                    {plural(st.places, 'lugar', 'lugares')} en {plural(st.invitations, 'invitación', 'invitaciones')}
+                  </span>
+                  <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-nube" role="img" aria-label={`${st.confirmed} confirmados, ${st.pending} pendientes, ${st.declined} no asisten`}>
+                    <div className="bg-si" style={{ width: `${(st.confirmed / st.places) * 100}%` }} />
+                    <div className="bg-espera/40" style={{ width: `${(st.pending / st.places) * 100}%` }} />
+                    <div className="bg-no/60" style={{ width: `${(st.declined / st.places) * 100}%` }} />
+                  </div>
+                  <p className="mt-2 flex flex-wrap gap-x-3 text-sm">
+                    <span className="text-si">{st.confirmed} confirmados</span>
+                    <span className="text-espera">{st.pending} pendientes</span>
+                    <span className="text-no">{st.declined} no asisten</span>
+                  </p>
+                </Link>
+              );
+            })}
+          </div>
+        ) : (
+          <Link to={path('invitados')} className="tarjeta flex justify-between py-4 hover:bg-nube">
+            Define de qué lado es cada invitación (novio, novia o ambos) para ver estas estadísticas
+            <span aria-hidden>→</span>
+          </Link>
+        )}
+      </section>
       {todos.length > 0 && (
         <section className="mt-8">
           <h2 className="mb-3 text-xl font-medium">Por hacer</h2>

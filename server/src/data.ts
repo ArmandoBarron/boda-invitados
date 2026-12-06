@@ -4,6 +4,9 @@ import { HttpError, newToken, now } from './util.js';
 export const STATUSES = ['pendiente', 'confirmado', 'no_asiste'] as const;
 export type Status = (typeof STATUSES)[number];
 export const MAX_PASSES = 30;
+/** Lado de la familia: '' = sin definir. */
+export const SIDES = ['', 'novio', 'novia', 'ambos'] as const;
+export type Side = (typeof SIDES)[number];
 
 export interface Seat {
   tableId: number;
@@ -17,6 +20,7 @@ export interface Invitation {
   phone: string;
   token: string;
   group: string;
+  side: Side;
   notes: string;
   passes: number;
   status: Status;
@@ -37,17 +41,22 @@ export interface Table {
   /** Posicion en el plano, de 0 a 1; null mientras la mesa no se haya acomodado. */
   posX: number | null;
   posY: number | null;
+  /** Nota privada del equipo: nunca sale en el link del invitado ni en los mensajes. */
+  notes: string;
+  /** Bloqueada: nadie entra ni sale, y no se edita ni se borra. */
+  locked: boolean;
 }
 
 export interface InvitationInput {
   name: string;
   phone: string;
   group: string;
+  side: Side;
   notes: string;
   passes: number;
 }
 
-const COLUMNS = `id, event_id AS eventId, name, phone, token, grp AS "group", notes, passes, status, attending, released,
+const COLUMNS = `id, event_id AS eventId, name, phone, token, grp AS "group", side, notes, passes, status, attending, released,
   invite_sent_at AS inviteSentAt, reminder_sent_at AS reminderSentAt, table_sent_at AS tableSentAt,
   opened_at AS openedAt, responded_at AS respondedAt`;
 
@@ -85,15 +94,41 @@ export function requireInvitation(db: Db, eventId: number, id: number): Invitati
 export const invitationByToken = (db: Db, token: string) =>
   withSeats(db, one<Invitation>(db, `SELECT ${COLUMNS} FROM invitations WHERE token = ?`, token));
 
-const TABLE_COLUMNS = 'id, name, capacity, pos_x AS posX, pos_y AS posY';
+const TABLE_COLUMNS = 'id, name, capacity, pos_x AS posX, pos_y AS posY, notes, locked';
+
+/** SQLite guarda el bloqueo como 0/1. */
+const asTable = (row: Omit<Table, 'locked'> & { locked: number }): Table => ({ ...row, locked: row.locked !== 0 });
 
 export const listTables = (db: Db, eventId: number) =>
-  all<Table>(db, `SELECT ${TABLE_COLUMNS} FROM tables WHERE event_id = ? ORDER BY id`, eventId);
+  all<Omit<Table, 'locked'> & { locked: number }>(db, `SELECT ${TABLE_COLUMNS} FROM tables WHERE event_id = ? ORDER BY id`, eventId).map(asTable);
 
 export function requireTable(db: Db, eventId: number, id: number): Table {
-  const table = one<Table>(db, `SELECT ${TABLE_COLUMNS} FROM tables WHERE id = ? AND event_id = ?`, id, eventId);
-  if (!table) throw new HttpError(404, 'La mesa no existe');
-  return table;
+  const row = one<Omit<Table, 'locked'> & { locked: number }>(db, `SELECT ${TABLE_COLUMNS} FROM tables WHERE id = ? AND event_id = ?`, id, eventId);
+  if (!row) throw new HttpError(404, 'La mesa no existe');
+  return asTable(row);
+}
+
+/** Una mesa bloqueada no admite cambios. */
+export function assertUnlocked(table: Pick<Table, 'name' | 'locked'>): void {
+  if (table.locked) throw new HttpError(409, `${table.name} está bloqueada`);
+}
+
+/** Primera mesa bloqueada donde esta sentada alguna de estas invitaciones (para no borrarlas). */
+export function lockedTableOf(db: Db, eventId: number, invitationIds: number[]): string | undefined {
+  if (!invitationIds.length) return undefined;
+  return one<{ name: string }>(
+    db,
+    `SELECT t.name FROM seats s JOIN tables t ON t.id = s.table_id
+     WHERE t.locked = 1 AND t.event_id = ? AND s.invitation_id IN (${invitationIds.map(() => '?').join(',')}) ORDER BY t.id LIMIT 1`,
+    eventId,
+    ...invitationIds,
+  )?.name;
+}
+
+/** Borrar una invitacion sacaria a su gente de la mesa: no se permite si esa mesa esta bloqueada. */
+export function assertNotInLockedTable(db: Db, eventId: number, invitationIds: number[]): void {
+  const name = lockedTableOf(db, eventId, invitationIds);
+  if (name) throw new HttpError(409, `Hay invitados sentados en ${name}, que está bloqueada`);
 }
 
 export const seatedAt = (db: Db, tableId: number) =>
@@ -102,12 +137,13 @@ export const seatedAt = (db: Db, tableId: number) =>
 export function createInvitation(db: Db, eventId: number, input: InvitationInput): number {
   const result = run(
     db,
-    'INSERT INTO invitations (event_id, name, phone, token, grp, notes, passes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO invitations (event_id, name, phone, token, grp, side, notes, passes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     eventId,
     input.name,
     input.phone,
     newToken(16),
     input.group,
+    input.side,
     input.notes,
     input.passes,
     now(),
@@ -164,6 +200,9 @@ export function moveSeats(
   if (from === to) return;
   const inv = requireInvitation(db, eventId, invitationId);
   const table = to === null ? null : requireTable(db, eventId, to);
+  // Una mesa bloqueada no deja entrar ni salir a nadie.
+  if (from !== null) assertUnlocked(requireTable(db, eventId, from));
+  if (table) assertUnlocked(table);
   const available =
     from === null
       ? headcount(inv) - inv.seats.reduce((n, s) => n + s.count, 0)

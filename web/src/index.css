@@ -15,6 +15,11 @@
   --color-no-fondo: #fceceb;
   --color-espera: #8a5a00;
   --color-espera-fondo: #fff3d6;
+  /* Parentesco: siempre va con texto, el color solo ayuda a verlo rapido. */
+  --color-novio: #1d5fbf;
+  --color-novio-fondo: #e6efff;
+  --color-novia: #b0245f;
+  --color-novia-fondo: #fde8f1;
   --animate-aparecer: aparecer 0.45s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 
   @keyframes aparecer {
