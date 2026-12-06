@@ -11,6 +11,7 @@ import { ensureAdmins, registerAuth } from './auth.js';
 import { loadConfig, type Config } from './config.js';
 import { invitationByToken } from './data.js';
 import { openDb } from './db.js';
+import { LiveHub } from './live.js';
 import { registerJoin } from './members.js';
 import { TRUSTED_PROXIES } from './ratelimit.js';
 import { eventNameOf, registerRsvp } from './rsvp.js';
@@ -24,6 +25,7 @@ export async function buildApp(overrides: Partial<Config> = {}) {
   const db = openDb(config.dataDir);
   ensureAdmins(db, config);
 
+  const hub = new LiveHub();
   const app = Fastify({ trustProxy: TRUSTED_PROXIES, logger: false });
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: 3 * 1024 * 1024, files: 1 } });
@@ -56,9 +58,9 @@ export async function buildApp(overrides: Partial<Config> = {}) {
 
   app.get('/api/health', async () => ({ ok: true }));
   registerAuth(app, db, config);
-  registerAdmin(app, db, config, baseUrl);
+  registerAdmin(app, db, config, baseUrl, hub);
   registerJoin(app, db, config);
-  registerRsvp(app, db, config, baseUrl);
+  registerRsvp(app, db, config, baseUrl, hub);
 
   const indexFile = join(config.webDir, 'index.html');
   if (existsSync(indexFile)) {
@@ -85,6 +87,9 @@ export async function buildApp(overrides: Partial<Config> = {}) {
     });
   }
 
-  app.addHook('onClose', async () => db.close());
-  return { app, db, config };
+  app.addHook('onClose', async () => {
+    hub.closeAll();
+    db.close();
+  });
+  return { app, db, config, hub };
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { requireUser } from './auth.js';
+import { describeChange } from './activity.js';
+import { requireUser, type User } from './auth.js';
 import type { Config } from './config.js';
 import {
   assertNotInLockedTable,
@@ -19,6 +20,7 @@ import {
 } from './data.js';
 import { all, one, run, tx, type Db } from './db.js';
 import { exportXlsx } from './exporter.js';
+import type { LiveHub } from './live.js';
 import { commitImport, FIELDS, MAX_ROWS, planImport, readFile } from './importer.js';
 import { createAccessLink } from './members.js';
 import { buildMessages, MESSAGE_TYPES, render, SENT_COLUMN, TEMPLATE_KEY, variables } from './messages.js';
@@ -42,6 +44,15 @@ const invitationInput = z.object({
   attending: z.number().int().min(0).max(MAX_PASSES).optional(),
 });
 
+const invitationPatch = z.object({
+  name: z.string().trim().min(1, 'Falta el nombre').max(120).optional(),
+  phone: z.string().trim().max(40).optional(),
+  group: z.string().trim().max(60).optional(),
+  side: z.enum(SIDES).optional(),
+  notes: z.string().trim().max(500).optional(),
+  passes: z.number().int().min(1, 'Al menos 1 pase').max(MAX_PASSES).optional(),
+});
+
 const tableInput = z.object({
   name: z.string().trim().min(1, 'Falta el nombre').max(40),
   capacity: z.number().int().min(1).max(50),
@@ -56,7 +67,7 @@ const importInput = z.object({
 type BaseUrl = (req: FastifyRequest) => string;
 
 /** Rutas privadas: todo lo que cuelga de /api/admin exige sesion. */
-export function registerAdmin(app: FastifyInstance, db: Db, config: Config, baseUrl: BaseUrl): void {
+export function registerAdmin(app: FastifyInstance, db: Db, config: Config, baseUrl: BaseUrl, hub: LiveHub): void {
   app.register(
     async (admin) => {
       admin.addHook('onRequest', async (req) => {
@@ -86,14 +97,14 @@ export function registerAdmin(app: FastifyInstance, db: Db, config: Config, base
         return { id: eventId };
       });
 
-      admin.register(async (event) => registerEvent(event, db, config, baseUrl), { prefix: '/events/:eventId' });
+      admin.register(async (event) => registerEvent(event, db, config, baseUrl, hub), { prefix: '/events/:eventId' });
     },
     { prefix: '/api/admin' },
   );
 }
 
 /** Todo lo de un evento. Quien no es miembro recibe 404, como si no existiera. */
-function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: BaseUrl): void {
+function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: BaseUrl, hub: LiveHub): void {
   const access = (req: FastifyRequest) => {
     const user = requireUser(db, req);
     const found = one<{ id: number; name: string; role: 'dueno' | 'editor' }>(
@@ -115,6 +126,63 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
 
   app.addHook('onRequest', async (req) => {
     access(req);
+  });
+
+  // --- En vivo: quien esta conectado y avisos de que algo cambio ---
+  const displayName = (user: User) => user.name.trim() || user.email.split('@')[0]!;
+  const clientId = z.string().regex(/^[\w-]{8,64}$/);
+  const liveClient = (req: FastifyRequest) => {
+    const header = req.headers['x-live-client'];
+    return typeof header === 'string' && clientId.safeParse(header).success ? header : undefined;
+  };
+
+  app.get('/live', async (req, reply) => {
+    const { event, user } = access(req);
+    const client = clientId.parse((req.query as Record<string, unknown>).client);
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      // Que ni nginx ni el tunel guarden los avisos hasta juntar un bloque.
+      'x-accel-buffering': 'no',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+    });
+    req.raw.socket.setTimeout(0);
+    req.raw.socket.setNoDelay(true);
+    raw.write('retry: 3000\n\n');
+    hub.connect(event.id, { id: user.id, name: displayName(user) }, client, raw);
+    return reply;
+  });
+
+  app.post('/presence', async (req) => {
+    const { event, user } = access(req);
+    const body = z
+      .object({
+        client: clientId,
+        view: z.string().max(30).optional(),
+        focus: z.object({ kind: z.enum(['invitation', 'table']), id: z.number().int() }).nullable().optional(),
+        selection: z.array(z.string().max(40)).max(50).optional(),
+      })
+      .parse(req.body);
+    const { client, ...patch } = body;
+    const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+    return { ok: hub.update(event.id, user.id, client, defined) };
+  });
+
+  // Despues de cada cambio exitoso, las demas pestanas del evento vuelven a pedir los datos.
+  app.addHook('onResponse', async (req, reply) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || reply.statusCode >= 400) return;
+    try {
+      const { event, user } = access(req);
+      const text = describeChange(db, req);
+      if (text !== null) hub.publish(event.id, 'changed', { by: { id: user.id, name: displayName(user) }, text }, liveClient(req));
+    } catch {
+      // El evento ya no existe o la sesion se cerro: no hay a quien avisar.
+    }
   });
 
   app.get('/state', async (req) => {
@@ -192,6 +260,31 @@ function registerEvent(app: FastifyInstance, db: Db, config: Config, baseUrl: Ba
         invitation.id,
       );
       setAnswer(db, invitation.id, input.status, input.attending);
+    });
+    return requireInvitation(db, event, invitation.id);
+  });
+
+  // Cambia solo los campos que llegan: dos personas editando datos distintos de la misma fila no se pisan.
+  app.patch('/invitations/:id', async (req) => {
+    const event = eventId(req);
+    const invitation = requireInvitation(db, event, param(req, 'id'));
+    const patch = invitationPatch.parse(req.body);
+    if (!Object.keys(patch).length) throw new HttpError(400, 'No hay nada que cambiar');
+    const next = { ...invitation, ...patch };
+    tx(db, () => {
+      run(
+        db,
+        'UPDATE invitations SET name = ?, phone = ?, grp = ?, side = ?, notes = ?, passes = ? WHERE id = ?',
+        next.name,
+        next.phone,
+        next.group,
+        next.side,
+        next.notes,
+        next.passes,
+        invitation.id,
+      );
+      // Con menos pases puede sobrar gente sentada.
+      if (patch.passes !== undefined) setAnswer(db, invitation.id, invitation.status, invitation.attending || undefined);
     });
     return requireInvitation(db, event, invitation.id);
   });

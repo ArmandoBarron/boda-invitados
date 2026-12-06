@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { headcount, plain, plural, SIDES, STATUS_LABEL, type Invitation, type Side, type Status } from '../api';
 import { useEvent } from '../EventLayout';
+import { PeerTag } from '../PeerBadges';
 import { PageHeader, SideBadge, StatusButton, Stepper } from '../ui';
 import { isWide, useView } from '../useView';
 import { GuestsTable } from './GuestsTable';
@@ -12,7 +13,7 @@ const VIEWS = ['tarjetas', 'tabla'] as const;
 const VIEW_LABEL = { tarjetas: 'Tarjetas', tabla: 'Tabla' } as const;
 
 export function Guests() {
-  const { state, call, act } = useEvent();
+  const { state, call, act, peers } = useEvent();
   const [params, setParams] = useSearchParams();
   const [view, setView] = useView('boda:vista-invitados', VIEWS, () => (isWide() ? 'tabla' : 'tarjetas'));
   const [search, setSearch] = useState('');
@@ -164,6 +165,7 @@ export function Guests() {
                   <h2 className="flex items-center gap-2 font-medium">
                     <span className="truncate">{inv.name}</span>
                     <SideBadge side={inv.side} />
+                    <PeerTag peers={peers.filter((p) => p.focus?.kind === 'invitation' && p.focus.id === inv.id)} verb="edita" />
                   </h2>
                   <p className="text-sm text-suave">{[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}</p>
                   <p className="text-xs text-suave">

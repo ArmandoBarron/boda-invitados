@@ -1,9 +1,11 @@
 import { DndContext, MouseSensor, TouchSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { headcount, plural, SIDE_LABEL, tableSide, type Side, type SideCounts, type Status, type Table } from '../api';
 import { useEvent } from '../EventLayout';
 import { Field, Modal, PageHeader, SIDE_STYLE, Stepper } from '../ui';
+import type { Peer } from '../api';
+import { PeerTag, peerColor } from '../PeerBadges';
 import { useView } from '../useView';
 
 const VIEWS = ['rejilla', 'plano'] as const;
@@ -35,7 +37,7 @@ interface Part {
 }
 
 export function Tables() {
-  const { state, path, call, act } = useEvent();
+  const { state, path, call, act, peers, setPresence } = useEvent();
   const [selected, setSelected] = useState<string[]>([]);
   /** Cuantos mover cuando hay una sola parte elegida (para separar). */
   const [partial, setPartial] = useState<number | null>(null);
@@ -71,6 +73,16 @@ export function Tables() {
   const released = state.invitations.filter((i) => i.released);
   const capacity = state.tables.reduce((n, t) => n + t.capacity, 0);
   const seated = parts.reduce((n, p) => n + (p.from === null ? 0 : p.count), 0);
+
+  useEffect(() => {
+    const alive = new Set(parts.map((p) => p.key));
+    setSelected((keys) => (keys.every((k) => alive.has(k)) ? keys : keys.filter((k) => alive.has(k))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.invitations]);
+  useEffect(() => {
+    setPresence({ selection: selected });
+    return () => setPresence({ selection: [] });
+  }, [selected, setPresence]);
 
   const choose = (keys: string[]) => {
     setSelected(keys);
@@ -121,7 +133,9 @@ export function Tables() {
     void move(list, over.id === 'libre' ? null : Number(over.id));
   };
 
-  const chip = (p: Part) => <PartChip key={p.key} part={p} selected={selected.includes(p.key)} onToggle={toggle} />;
+  const chip = (p: Part) => (
+    <PartChip key={p.key} part={p} selected={selected.includes(p.key)} onToggle={toggle} watchers={peers.filter((x) => x.selection.includes(p.key))} />
+  );
 
   return (
     <DndContext sensors={sensors} onDragEnd={onDragEnd}>
@@ -274,7 +288,7 @@ function DropZone({ id, className, children }: { id: string | number; className:
 
 const DOT: Record<Side, string> = { '': 'hidden', novio: 'bg-novio', novia: 'bg-novia', ambos: 'bg-suave' };
 
-function PartChip({ part, selected, onToggle }: { part: Part; selected: boolean; onToggle: (key: string) => void }) {
+function PartChip({ part, selected, onToggle, watchers }: { part: Part; selected: boolean; onToggle: (key: string) => void; watchers: Peer[] }) {
   const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({ id: part.key, disabled: part.locked });
   return (
     <button
@@ -287,12 +301,20 @@ function PartChip({ part, selected, onToggle }: { part: Part; selected: boolean;
       title={[part.split && 'Grupo separado', part.side && `Parentesco: ${SIDE_LABEL[part.side]}`, part.locked && 'Mesa bloqueada'].filter(Boolean).join(' · ') || undefined}
       onClick={() => !part.locked && onToggle(part.key)}
       className={`chip max-w-full select-none ${part.locked ? 'cursor-default' : ''} ${selected ? '' : 'bg-white'} ${part.status === 'pendiente' ? 'border-dashed' : ''} ${isDragging ? 'relative z-30 shadow-xl' : ''}`}
-      style={transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : undefined}
+      style={{
+        ...(transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : {}),
+        ...(watchers[0] ? { outline: `2px solid ${peerColor(watchers[0].user.id)}`, outlineOffset: '2px' } : {}),
+      }}
     >
       <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[part.side]}`} />
       <span className="truncate">{part.name}</span>
       {part.side && <span className="sr-only">{SIDE_LABEL[part.side]}</span>}
       <strong className="font-medium">×{part.count}</strong>
+      {watchers.map((w) => (
+        <span key={w.user.id} className="rounded-full px-1.5 text-[0.7rem] font-medium text-white" style={{ backgroundColor: peerColor(w.user.id) }}>
+          {w.user.name}
+        </span>
+      ))}
       {part.split && <span aria-label="grupo separado">✂</span>}
     </button>
   );
@@ -314,8 +336,9 @@ function TableCard({
   onPlace: () => void;
   chip: (p: Part) => ReactNode;
 }) {
-  const { call, act } = useEvent();
+  const { call, act, peers } = useEvent();
   const [editing, setEditing] = useState(false);
+  const editors = peers.filter((p) => p.focus?.kind === 'table' && p.focus.id === table.id);
   const taken = members.reduce((n, p) => n + p.count, 0);
   const counts = members.reduce<SideCounts>((c, p) => ({ ...c, [p.side]: c[p.side] + p.count }), { '': 0, novio: 0, novia: 0, ambos: 0 });
   const majority = tableSide(counts);
@@ -391,6 +414,7 @@ function TableCard({
             </span>
           )}
           {table.locked && <span className="rounded-full bg-tinta px-2 py-0.5 font-medium text-white">🔒 Bloqueada</span>}
+          <PeerTag peers={editors} verb="edita" />
         </p>
         {taken > 0 && (
           <p className="text-suave">
@@ -436,7 +460,11 @@ function TableCard({
 
 /** Nombre, capacidad, nota privada y bloqueo de una mesa. */
 function TableDialog({ table, taken, onClose }: { table: Table; taken: number; onClose: () => void }) {
-  const { call, act } = useEvent();
+  const { call, act, setPresence } = useEvent();
+  useEffect(() => {
+    setPresence({ focus: { kind: 'table', id: table.id } });
+    return () => setPresence({ focus: null });
+  }, [table.id, setPresence]);
   const [name, setName] = useState(table.name);
   const [capacity, setCapacity] = useState(table.capacity);
   const [notes, setNotes] = useState(table.notes);

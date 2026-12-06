@@ -488,6 +488,195 @@ describe('migracion de la v2 a la v3', () => {
   });
 });
 
+describe('colaboracion en vivo', () => {
+  type Live = { event: string; data: any };
+  const open: { close: () => void }[] = [];
+
+  /** Abre el SSE de una pestana y junta lo que llega. */
+  async function listen(client: string, as: string = cookie) {
+    if (!ctx.app.server.listening) await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = ctx.app.server.address() as { port: number };
+    const abort = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}${base}/live?client=${client}`, { headers: { cookie: as }, signal: abort.signal });
+    const events: Live[] = [];
+    const stream = { res, events, ended: false, close: () => abort.abort(), waitFor: undefined as unknown as (p: (e: Live) => boolean, ms?: number) => Promise<Live> };
+    open.push(stream);
+    void (async () => {
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (let i = buffer.indexOf('\n\n'); i >= 0; i = buffer.indexOf('\n\n')) {
+            const block = buffer.slice(0, i);
+            buffer = buffer.slice(i + 2);
+            const name = /^event: (.*)$/m.exec(block)?.[1];
+            const data = /^data: (.*)$/m.exec(block)?.[1];
+            if (name && data) events.push({ event: name, data: JSON.parse(data) });
+          }
+        }
+      } catch {
+        // Cerrada por la prueba.
+      }
+      stream.ended = true;
+    })();
+    stream.waitFor = async (match, ms = 2000) => {
+      const end = Date.now() + ms;
+      for (;;) {
+        const found = events.find(match);
+        if (found) return found;
+        if (Date.now() > end) throw new Error(`No llego: ${JSON.stringify(events)}`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    };
+    await stream.waitFor((e) => e.event === 'hello');
+    return stream;
+  }
+  const quiet = (ms = 250) => new Promise((r) => setTimeout(r, ms));
+  const asClient = (method: Method, url: string, client: string, payload?: object) =>
+    ctx.app.inject({ method, url, payload, headers: { cookie, 'x-live-client': client } });
+
+  const partner = async () => {
+    const token = ((await admin('POST', '/team/link')).body.url as string).split('/unirse/')[1];
+    const joined = await call('POST', `/api/join/${token}`, { name: 'Pareja', email: 'pareja@b.mx', password: 'otra-clave-larga' }, null);
+    return cookieOf(joined.res);
+  };
+
+  afterEach(() => {
+    for (const s of open.splice(0)) s.close();
+  });
+
+  it('solo deja entrar a miembros del evento y valida la pestana', async () => {
+    expect((await call('GET', `${base}/live?client=pestana-uno`, undefined, null)).code).toBe(401);
+    // La pareja es miembro de "Mi boda", no de otro evento del dueno.
+    const pareja = await partner();
+    const other = (await call('POST', '/api/admin/events', { name: 'XV' })).body.id;
+    expect((await call('GET', `/api/admin/events/${other}/live?client=pestana-uno`, undefined, pareja)).code).toBe(404);
+    expect((await call('GET', `${base}/live?client=%20mal`)).code).toBe(400);
+  });
+
+  it('avisa a la otra pestana de cada cambio, con quien lo hizo y que hizo, y no a la que lo hizo', async () => {
+    const ana = await invite('Ana', 2);
+    await admin('POST', '/tables', { capacity: 8 });
+    const table = (await state()).tables[0];
+    const pareja = await partner();
+    const mine = await listen('pestana-dueno', cookie);
+    const hers = await listen('pestana-pareja', pareja);
+
+    await asClient('PATCH', `${base}/invitations/${ana.id}`, 'pestana-dueno', { phone: '8187654321' });
+    const edited = await hers.waitFor((e) => e.event === 'changed');
+    expect(edited.data).toMatchObject({ by: { name: 'a' }, text: 'editó a Ana' });
+
+    await asClient('POST', `${base}/seat`, 'pestana-dueno', { moves: [{ invitationId: ana.id, count: 1, from: null, to: table.id }] });
+    await hers.waitFor((e) => e.event === 'changed' && e.data.text === `movió a Ana a ${table.name}`);
+
+    await asClient('PATCH', `${base}/tables/${table.id}/meta`, 'pestana-dueno', { locked: true });
+    await hers.waitFor((e) => e.data.text === `bloqueó ${table.name}`);
+
+    await quiet();
+    expect(mine.events.filter((e) => e.event === 'changed')).toEqual([]);
+    // Una consulta o una vista previa no cambian nada, asi que no avisan.
+    const before = hers.events.length;
+    await asClient('GET', `${base}/state`, 'pestana-dueno');
+    await asClient('POST', `${base}/messages/preview`, 'pestana-dueno', { type: 'invitacion', template: 'hola' });
+    await quiet();
+    expect(hers.events.length).toBe(before);
+  });
+
+  it('un cambio que falla no avisa a nadie', async () => {
+    const pareja = await partner();
+    const hers = await listen('pestana-pareja', pareja);
+    expect((await asClient('PUT', `${base}/invitations/9999`, 'pestana-dueno', { name: 'X', passes: 1 })).statusCode).toBe(404);
+    await quiet();
+    expect(hers.events.filter((e) => e.event === 'changed')).toEqual([]);
+  });
+
+  it('cuando un invitado responde desde su link, el equipo lo ve al instante', async () => {
+    const ana = await invite('Familia Ruiz', 3);
+    const mine = await listen('pestana-dueno');
+    await rsvp(ana.token, { attending: true, companions: 1 });
+    const seen = await mine.waitFor((e) => e.event === 'changed');
+    expect(seen.data).toEqual({ by: { name: 'Familia Ruiz', guest: true }, text: 'confirmó desde su link' });
+    await rsvp(ana.token, { attending: false });
+    await mine.waitFor((e) => e.data.text === 'avisó que no asistirá');
+  });
+
+  it('comparte quien esta conectado, en que pantalla, que edita y que selecciona', async () => {
+    const pareja = await partner();
+    const mine = await listen('pestana-dueno');
+    const hers = await listen('pestana-pareja', pareja);
+    await mine.waitFor((e) => e.event === 'presence' && e.data.length === 2);
+
+    const send = (client: string, as: string, payload: object) =>
+      ctx.app.inject({ method: 'POST', url: `${base}/presence`, payload: { client, ...payload }, headers: { cookie: as } });
+    expect((await send('pestana-pareja', pareja, { view: 'mesas', focus: { kind: 'table', id: 3 }, selection: ['7:libre'] })).json()).toEqual({ ok: true });
+    const seen = await mine.waitFor((e) => e.event === 'presence' && e.data.some((p: any) => p.view === 'mesas'));
+    expect(seen.data.find((p: any) => p.client === 'pestana-pareja')).toMatchObject({
+      user: { name: 'Pareja' },
+      view: 'mesas',
+      focus: { kind: 'table', id: 3 },
+      selection: ['7:libre'],
+    });
+
+    // Lo que no se manda no se borra, y null limpia el foco.
+    await send('pestana-pareja', pareja, { focus: null });
+    await mine.waitFor((e) => e.event === 'presence' && e.data.find((p: any) => p.client === 'pestana-pareja')?.focus === null);
+    expect(hers.events.at(-1)!.data.find((p: any) => p.client === 'pestana-pareja').selection).toEqual(['7:libre']);
+
+    // Nadie mueve la presencia de otra persona ni de una pestana que no existe.
+    expect((await send('pestana-pareja', cookie, { view: 'x' })).json()).toEqual({ ok: false });
+    expect((await send('pestana-nueva1', cookie, { view: 'x' })).json()).toEqual({ ok: false });
+    expect((await send('pestana-pareja', pareja, { selection: Array(51).fill('a') })).statusCode).toBe(400);
+    expect((await send('pestana-pareja', pareja, { focus: { kind: 'otra', id: 1 } })).statusCode).toBe(400);
+
+    hers.close();
+    await mine.waitFor((e) => e.event === 'presence' && e.data.length === 1);
+  });
+
+  it('cada persona tiene un maximo de pestanas: la mas vieja cede su lugar', async () => {
+    const tabs = [];
+    for (let i = 0; i < 6; i++) tabs.push(await listen(`pestana-${i}-abc`));
+    await quiet();
+    expect(tabs[0]!.ended).toBe(true);
+    expect(tabs.slice(1).every((t) => !t.ended)).toBe(true);
+    // Reconectar con el mismo id reemplaza la conexion anterior.
+    const again = await listen('pestana-3-abc');
+    await quiet();
+    expect(tabs[3]!.ended).toBe(true);
+    expect(again.ended).toBe(false);
+  });
+
+  it('cambiar un campo no pisa los otros: la edicion parcial mezcla con lo guardado', async () => {
+    const ana = await invite('Ana', 3, { status: 'confirmado', attending: 3, group: 'Amigos' });
+    expect((await admin('PATCH', `/invitations/${ana.id}`, { phone: '8187654321' })).body).toMatchObject({ phone: '8187654321', group: 'Amigos' });
+    // Otra persona cambia el grupo sin saber del telefono nuevo.
+    expect((await admin('PATCH', `/invitations/${ana.id}`, { group: 'Familia', side: 'novia' })).body).toMatchObject({
+      phone: '8187654321',
+      group: 'Familia',
+      side: 'novia',
+      name: 'Ana',
+      status: 'confirmado',
+      attending: 3,
+    });
+    expect((await admin('PATCH', `/invitations/${ana.id}`, {})).code).toBe(400);
+    expect((await admin('PATCH', `/invitations/${ana.id}`, { name: ' ' })).code).toBe(400);
+    expect((await admin('PATCH', `/invitations/${ana.id}`, { side: 'tio' })).code).toBe(400);
+    expect((await admin('PATCH', `/invitations/9999`, { group: 'x' })).code).toBe(404);
+  });
+
+  it('con menos pases libera los lugares que sobran', async () => {
+    const ana = await invite('Ana', 3, { status: 'confirmado', attending: 3 });
+    await admin('POST', '/tables', { capacity: 8 });
+    const table = (await state()).tables[0];
+    await move(ana.id, 3, null, table.id);
+    const res = await admin('PATCH', `/invitations/${ana.id}`, { passes: 1 });
+    expect(res.body).toMatchObject({ passes: 1, attending: 1, seats: [{ tableId: table.id, count: 1 }], released: '2 en Mesa 1' });
+  });
+});
+
 describe('web compilada', () => {
   it('sirve index.html en la portada y en las rutas de la web, con vista previa en el link', async () => {
     const webDir = join(dir, 'web');

@@ -205,13 +205,37 @@ export class ApiError extends Error {
   }
 }
 
+/** Lo que alguien tiene abierto para editar. */
+export interface Focus {
+  kind: 'invitation' | 'table';
+  id: number;
+}
+
+/** Una pestana conectada al evento y lo que hace ahi. */
+export interface Peer {
+  client: string;
+  user: { id: number; name: string };
+  view: string;
+  focus: Focus | null;
+  selection: string[];
+}
+
+function newClientId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  // Sin HTTPS (por ejemplo en la red de la casa) no hay randomUUID.
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Identifica esta pestana ante el servidor: asi sus cambios no se le avisan a ella misma. */
+export const CLIENT_ID = newClientId();
+
 export async function api<T = unknown>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData;
   let res: Response;
   try {
     res = await fetch(`/api${url}`, {
       method,
-      headers: body === undefined || isForm ? undefined : { 'content-type': 'application/json' },
+      headers: { 'x-live-client': CLIENT_ID, ...(body === undefined || isForm ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     });
   } catch {

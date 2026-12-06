@@ -81,7 +81,9 @@ export function Dashboard() {
         {cards.map((c) => (
           <Link key={c.label} to={path(c.to)} className="tarjeta transition hover:-translate-y-1 hover:shadow-lg">
             <span className="text-suave">{c.label}</span>
-            <strong className={`block text-6xl font-medium tracking-tight ${c.color}`}>{c.value}</strong>
+            <strong key={c.value} className={`block animate-aparecer text-6xl font-medium tracking-tight ${c.color}`}>
+              {c.value}
+            </strong>
           </Link>
         ))}
       </div>
@@ -96,7 +98,9 @@ export function Dashboard() {
               return (
                 <Link key={s} to={path(`invitados?parentesco=${SIDE_LINK[s]}`)} className="tarjeta transition hover:-translate-y-1 hover:shadow-lg">
                   <span className={`inline-flex rounded-full px-2.5 py-0.5 text-sm font-medium ${SIDE_STYLE[s]}`}>{SIDE_LABEL[s]}</span>
-                  <strong className="mt-2 block text-4xl font-medium tracking-tight">{st.places}</strong>
+                  <strong key={st.places} className="mt-2 block animate-aparecer text-4xl font-medium tracking-tight">
+                    {st.places}
+                  </strong>
                   <span className="text-sm text-suave">
                     {plural(st.places, 'lugar', 'lugares')} en {plural(st.invitations, 'invitación', 'invitaciones')}
                   </span>

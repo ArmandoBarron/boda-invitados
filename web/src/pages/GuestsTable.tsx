@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { headcount, plural, SIDE_LABEL, STATUS_LABEL, type Invitation, type Side, type Status } from '../api';
 import { useEvent } from '../EventLayout';
+import { PeerTag, peerColor } from '../PeerBadges';
 import { SideBadge, StatusButton, Stepper } from '../ui';
 
 type SortKey = 'name' | 'phone' | 'group' | 'side' | 'passes' | 'status' | 'attending' | 'table' | 'notes';
@@ -36,7 +37,7 @@ interface Props {
 
 /** Los invitados como una hoja de calculo: ordenar, editar casillas y cambiar varios a la vez. */
 export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
-  const { state, path, call, act } = useEvent();
+  const { state, path, call, act, peers } = useEvent();
   const [sort, setSort] = useState<Sort | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   /** En el celular las casillas de seleccion solo aparecen si se pide. */
@@ -85,20 +86,16 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
     });
   const toggleAll = () => setSelected(allChosen ? new Set() : new Set(sorted.map((i) => i.id)));
 
+  /** Solo viaja lo que cambio: si la otra persona edita otro dato de la misma fila, no se lo pisamos. */
   const save = (inv: Invitation, patch: Partial<Pick<Invitation, 'name' | 'phone' | 'group' | 'side' | 'notes' | 'passes'>>) =>
-    act(() =>
-      call('PUT', `/invitations/${inv.id}`, {
-        name: inv.name,
-        phone: inv.phone,
-        group: inv.group,
-        side: inv.side,
-        notes: inv.notes,
-        passes: inv.passes,
-        status: inv.status,
-        attending: inv.status === 'confirmado' ? inv.attending : undefined,
-        ...patch,
-      }),
-    );
+    act(() => call('PATCH', `/invitations/${inv.id}`, patch));
+
+  /** Quienes tienen abierta esta invitacion para editarla. */
+  const editors = (inv: Invitation) => peers.filter((p) => p.focus?.kind === 'invitation' && p.focus.id === inv.id);
+  const marker = (inv: Invitation) => {
+    const first = editors(inv)[0];
+    return first ? { boxShadow: `inset 4px 0 0 ${peerColor(first.user.id)}` } : undefined;
+  };
 
   const answer = (inv: Invitation, status: Status, attending?: number) =>
     act(() => call('PATCH', `/invitations/${inv.id}/answer`, { status, attending }));
@@ -197,7 +194,7 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
       {/* Celular: una tarjeta compacta por invitacion. */}
       <ul className="grid grid-cols-[minmax(0,1fr)] gap-2 md:hidden">
         {sorted.map((inv) => (
-          <li key={inv.id} className="tarjeta space-y-2 p-3">
+          <li key={inv.id} className="tarjeta space-y-2 p-3" style={editors(inv)[0] ? { borderColor: peerColor(editors(inv)[0]!.user.id) } : undefined}>
             <div className="flex items-center gap-3">
               {selecting && (
                 <input type="checkbox" className="size-6 shrink-0" aria-label={`Elegir ${inv.name}`} checked={selected.has(inv.id)} onChange={() => toggle(inv.id)} />
@@ -207,6 +204,7 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
                 <span className="flex items-center gap-1.5 text-xs text-suave">
                   <span className="truncate">{[inv.phone || 'Sin teléfono', inv.group].filter(Boolean).join(' · ')}</span>
                   <SideBadge side={inv.side} />
+                  <PeerTag peers={editors(inv)} verb="edita" />
                 </span>
               </button>
               <StatusButton status={inv.status} onChange={(status) => answer(inv, status)} />
@@ -231,32 +229,32 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
               <th scope="col" className="sticky top-0 z-10 w-10 bg-nube px-2 py-2">
                 <input type="checkbox" className="size-4" aria-label="Elegir todas" checked={allChosen} onChange={toggleAll} />
               </th>
-              {th('name', 'min-w-40')}
-              {th('phone', 'min-w-32')}
-              {th('group', 'min-w-28')}
-              {th('side', 'min-w-28')}
+              {th('name', 'min-w-36')}
+              {th('phone', 'min-w-28')}
+              {th('group', 'min-w-24')}
+              {th('side', 'min-w-24')}
               {th('passes', 'w-16')}
               {th('status')}
               {th('attending', 'min-w-36')}
-              {th('table', 'min-w-32')}
+              {th('table', 'min-w-28')}
               {th('notes', 'hidden min-w-48 2xl:table-cell')}
-              <th scope="col" className="sticky top-0 z-10 bg-nube px-2 py-2" />
+              <th scope="col" className="sticky top-0 right-0 z-20 bg-nube px-2 py-2" />
             </tr>
           </thead>
           <tbody>
             {sorted.map((inv) => (
-              <tr key={inv.id} className={`border-t border-linea ${selected.has(inv.id) ? 'bg-nube' : 'hover:bg-nube/60'}`}>
-                <td className="px-2 text-center">
+              <tr key={inv.id} className={`border-t border-linea ${selected.has(inv.id) ? 'bg-nube' : 'bg-white hover:bg-nube'}`}>
+                <td className="px-2 text-center" style={marker(inv)}>
                   <input type="checkbox" className="size-4" aria-label={`Elegir ${inv.name}`} checked={selected.has(inv.id)} onChange={() => toggle(inv.id)} />
                 </td>
                 <td className="px-1 py-1">
-                  <Cell label={`Nombre de ${inv.name}`} value={inv.name} required onSave={(name) => save(inv, { name })} />
+                  <Cell id={inv.id} label={`Nombre de ${inv.name}`} value={inv.name} required onSave={(name) => save(inv, { name })} />
                 </td>
                 <td className="px-1 py-1">
-                  <Cell label={`WhatsApp de ${inv.name}`} value={inv.phone} placeholder="Sin teléfono" inputMode="tel" onSave={(phone) => save(inv, { phone })} />
+                  <Cell id={inv.id} label={`WhatsApp de ${inv.name}`} value={inv.phone} placeholder="Sin teléfono" inputMode="tel" onSave={(phone) => save(inv, { phone })} />
                 </td>
                 <td className="px-1 py-1">
-                  <Cell label={`Grupo de ${inv.name}`} value={inv.group} list="grupos-tabla" onSave={(group) => save(inv, { group })} />
+                  <Cell id={inv.id} label={`Grupo de ${inv.name}`} value={inv.group} list="grupos-tabla" onSave={(group) => save(inv, { group })} />
                 </td>
                 <td className="px-1 py-1">
                   <select
@@ -273,7 +271,7 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
                   </select>
                 </td>
                 <td className="px-1 py-1">
-                  <Cell label={`Pases de ${inv.name}`} value={String(inv.passes)} number onSave={(passes) => save(inv, { passes: Number(passes) })} />
+                  <Cell id={inv.id} label={`Pases de ${inv.name}`} value={String(inv.passes)} number onSave={(passes) => save(inv, { passes: Number(passes) })} />
                 </td>
                 <td className="px-2 py-1">
                   <StatusButton status={inv.status} onChange={(status) => answer(inv, status)} />
@@ -283,9 +281,10 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
                   <TableSelect inv={inv} tables={state.tables} onPlace={place} className="celda" />
                 </td>
                 <td className="hidden px-1 py-1 2xl:table-cell">
-                  <Cell label={`Notas de ${inv.name}`} value={inv.notes} onSave={(notes) => save(inv, { notes })} />
+                  <Cell id={inv.id} label={`Notas de ${inv.name}`} value={inv.notes} onSave={(notes) => save(inv, { notes })} />
                 </td>
-                <td className="px-2 py-1 whitespace-nowrap">
+                <td className="sticky right-0 bg-inherit px-2 py-1 whitespace-nowrap shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.12)]">
+                  <PeerTag peers={editors(inv)} verb="edita" />{" "}
                   <button type="button" className="btn min-h-9 px-3" onClick={() => onCopy(inv)}>
                     {copiedId === inv.id ? 'Copiado' : 'Link'}
                   </button>{' '}
@@ -357,8 +356,13 @@ export function GuestsTable({ rows, groups, onEdit, onCopy, copiedId }: Props) {
   );
 }
 
-/** Casilla de texto (o numero) que guarda al salir de ella; Esc la deja como estaba. */
+/**
+ * Casilla de texto (o numero) que guarda al salir de ella; Esc la deja como estaba. Si la otra persona cambia el
+ * dato mientras escribes, tu texto no se borra: solo se actualiza cuando la casilla no tiene el cursor, y no
+ * se guarda nada si no escribiste.
+ */
 function Cell({
+  id,
   value,
   label,
   onSave,
@@ -368,6 +372,7 @@ function Cell({
   placeholder,
   inputMode,
 }: {
+  id: number;
   value: string;
   label: string;
   onSave: (value: string) => Promise<boolean>;
@@ -377,10 +382,17 @@ function Cell({
   placeholder?: string;
   inputMode?: 'tel';
 }) {
+  const { setPresence } = useEvent();
+  const input = useRef<HTMLInputElement>(null);
+  const typed = useRef(false);
+
+  useEffect(() => {
+    if (input.current && document.activeElement !== input.current) input.current.value = value;
+  }, [value]);
+
   return (
     <input
-      // Con otra clave (el valor guardado) la casilla se renueva sola al recargar.
-      key={value}
+      ref={input}
       className="celda"
       type={number ? 'number' : 'text'}
       min={number ? 1 : undefined}
@@ -390,19 +402,31 @@ function Cell({
       inputMode={inputMode}
       aria-label={label}
       defaultValue={value}
+      onFocus={() => setPresence({ focus: { kind: 'invitation', id } })}
+      onInput={() => {
+        typed.current = true;
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') e.currentTarget.blur();
         if (e.key === 'Escape') {
+          typed.current = false;
           e.currentTarget.value = value;
           e.currentTarget.blur();
         }
       }}
       onBlur={async (e) => {
-        const input = e.currentTarget;
-        const next = input.value.trim();
-        if (next === value) return;
+        const el = e.currentTarget;
+        setPresence({ focus: null });
+        const next = el.value.trim();
+        const edited = typed.current;
+        typed.current = false;
+        // Sin haber escrito, solo se muestra lo ultimo que hay guardado (puede ser un cambio de la otra persona).
+        if (!edited || next === value) {
+          el.value = value;
+          return;
+        }
         const invalid = (required && !next) || (number && !(Number(next) >= 1));
-        if (invalid || !(await onSave(next))) input.value = value;
+        if (invalid || !(await onSave(next))) el.value = value;
       }}
     />
   );

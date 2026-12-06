@@ -1,10 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { SIDE_LABEL, SIDES, STATUS_LABEL, type Invitation, type Side, type Status } from '../api';
 import { useEvent } from '../EventLayout';
 import { Field, Modal } from '../ui';
 
 export function InvitationForm({ invitation, groups, onClose }: { invitation: Invitation | null; groups: string[]; onClose: () => void }) {
-  const { call, act } = useEvent();
+  const { call, act, state, setPresence } = useEvent();
   const [name, setName] = useState(invitation?.name ?? '');
   const [phone, setPhone] = useState(invitation?.phone ?? '');
   const [group, setGroup] = useState(invitation?.group ?? '');
@@ -14,6 +14,32 @@ export function InvitationForm({ invitation, groups, onClose }: { invitation: In
   const [status, setStatus] = useState<Status>(invitation?.status ?? 'pendiente');
   const [attending, setAttending] = useState(invitation?.attending || invitation?.passes || 1);
   const [busy, setBusy] = useState(false);
+
+  // Si alguien mas cambia esta invitacion mientras la tienes abierta, se avisa en vez de pisarla en silencio.
+  const fingerprint = (i: Invitation | null | undefined) => i && JSON.stringify([i.name, i.phone, i.group, i.side, i.notes, i.passes, i.status, i.attending]);
+  const latest = invitation ? state.invitations.find((i) => i.id === invitation.id) : undefined;
+  const [seen, setSeen] = useState(fingerprint(invitation));
+  const changedByOther = Boolean(latest) && fingerprint(latest) !== seen;
+  const deleted = Boolean(invitation) && !latest;
+
+  useEffect(() => {
+    if (!invitation) return;
+    setPresence({ focus: { kind: 'invitation', id: invitation.id } });
+    return () => setPresence({ focus: null });
+  }, [invitation, setPresence]);
+
+  const takeTheirs = () => {
+    if (!latest) return;
+    setName(latest.name);
+    setPhone(latest.phone);
+    setGroup(latest.group);
+    setSide(latest.side);
+    setNotes(latest.notes);
+    setPasses(latest.passes);
+    setStatus(latest.status);
+    setAttending(latest.attending || latest.passes);
+    setSeen(fingerprint(latest));
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -40,6 +66,19 @@ export function InvitationForm({ invitation, groups, onClose }: { invitation: In
 
   return (
     <Modal title={invitation ? 'Editar invitación' : 'Nueva invitación'} onClose={onClose}>
+      {deleted && (
+        <p role="alert" className="mb-4 rounded-2xl bg-no-fondo p-3 text-sm text-no">
+          Alguien borró esta invitación. Cierra el formulario y revisa la lista.
+        </p>
+      )}
+      {changedByOther && (
+        <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-espera-fondo p-3 text-sm text-espera">
+          <span>Alguien más cambió esta invitación mientras la editabas.</span>
+          <button type="button" className="btn" onClick={takeTheirs}>
+            Cargar sus cambios
+          </button>
+        </div>
+      )}
       <form onSubmit={submit} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Nombre" hint="Persona o familia, como saldrá en el saludo">

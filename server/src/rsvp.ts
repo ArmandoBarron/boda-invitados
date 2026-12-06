@@ -4,6 +4,7 @@ import { sessionUser } from './auth.js';
 import type { Config } from './config.js';
 import { invitationByToken, listTables, MAX_PASSES, setAnswer, type Invitation } from './data.js';
 import { one, run, tx, type Db } from './db.js';
+import type { LiveHub } from './live.js';
 import { render, seatingText, variables } from './messages.js';
 import { perIp } from './ratelimit.js';
 import { getSettings, longDate, rsvpClosed } from './settings.js';
@@ -17,7 +18,13 @@ const answerInput = z.object({
 export const eventNameOf = (db: Db, eventId: number) => one<{ name: string }>(db, 'SELECT name FROM events WHERE id = ?', eventId)!.name;
 
 /** Rutas publicas. El token del link es la unica llave: nunca salen telefonos, notas ni otras invitaciones. */
-export function registerRsvp(app: FastifyInstance, db: Db, config: Config, baseUrl: (req: FastifyRequest) => string): void {
+export function registerRsvp(
+  app: FastifyInstance,
+  db: Db,
+  config: Config,
+  baseUrl: (req: FastifyRequest) => string,
+  hub: LiveHub,
+): void {
   const find = (token: string): Invitation => {
     const inv = invitationByToken(db, token);
     if (!inv) throw new HttpError(404, 'Este enlace no es válido');
@@ -73,6 +80,11 @@ export function registerRsvp(app: FastifyInstance, db: Db, config: Config, baseU
     tx(db, () => {
       setAnswer(db, inv.id, answer.attending ? 'confirmado' : 'no_asiste', 1 + answer.companions);
       run(db, 'UPDATE invitations SET responded_at = ? WHERE id = ?', now(), inv.id);
+    });
+    // Quien administra el evento ve la respuesta (y las estadisticas) al instante.
+    hub.publish(inv.eventId, 'changed', {
+      by: { name: inv.name, guest: true },
+      text: answer.attending ? 'confirmó desde su link' : 'avisó que no asistirá',
     });
     return view(find(req.params.token), baseUrl(req));
   });
